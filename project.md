@@ -6,7 +6,7 @@ a separate reader. Python 3.13; legacy frontend/CGI is out of scope.
 
 ## Backend
 
-- **Indexer:** discovers article URLs and metadata. Existing RSS, rugby and
+- **Indexer:** discovers article URLs and metadata. RSS and
   LiveAuctioneers adapters remain configured in `metadata/sources`.
 - **Downloader:** claims due articles, retrieves raw HTML and extracts readable
   content. Indexing never resets already downloaded content or insertion time.
@@ -86,6 +86,7 @@ Tests use an in-memory MongoDB substitute and mocked HTTP.
 
 ## Future work
 
+Rework LiveAuctioneers discovery beyond the historical single catalog.
 Generic CSS indexers, richer article parsing, images and forum thread/post
 synchronization, reader API and replacement frontend.
 

@@ -20,10 +20,13 @@ class BackendTests(unittest.TestCase):
 
     def test_all_sources(self):
         sources = deck.load_sources()
-        self.assertEqual(len(sources), 14)
+        self.assertEqual(len(sources), 9)
         self.assertEqual(len(deck.source_lookup["BBC"].urls), 6)
         self.assertEqual(len(deck.source_lookup["Bloomberg"].urls), 2)
-        self.assertFalse(deck.source_lookup["iplayer Rugby"].time_enabled)
+        self.assertNotIn("Rugby", deck.source_lookup)
+        self.assertFalse(any(name.startswith("iplayer ") for name in deck.source_lookup))
+        self.assertIn("Car Talk", deck.source_lookup)
+        self.assertIn("LiveAuctioneers", deck.source_lookup)
 
     def test_atomic_upsert(self):
         source = deck.Source("Example", "https://example.com")

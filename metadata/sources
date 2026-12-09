@@ -48,38 +48,6 @@
         ]
     },
     {
-        "name": "iplayer Food",
-        "format": "RSS",
-        "time_enabled": false,
-        "urls": [
-            "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00057.rss"
-        ]
-    },
-    {
-        "name": "iplayer History",
-        "format": "RSS",
-        "time_enabled": false,
-        "urls": [
-            "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00060.rss"
-        ]
-    },
-    {
-        "name": "iplayer Science Nature",
-        "format": "RSS",
-        "time_enabled": false,
-        "urls": [
-            "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00064.rss"
-        ]
-    },
-    {
-        "name": "iplayer Rugby",
-        "format": "RSS",
-        "time_enabled": false,
-        "urls": [
-            "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00087.rss"
-        ]
-    },
-    {
         "name": "Wall Street Journal",
         "format": "RSS",
         "urls": [
@@ -91,14 +59,6 @@
         "format": "RSS",
         "urls": [
             "https://feeds.npr.org/510208/podcast.xml"
-        ]
-    },
-    {
-        "name": "Rugby",
-        "format": "Rugby",
-        "urls": [
-            "https://www.sport-video.org.ua/rugby.html",
-            "https://www.sport-video.org.ua/rugby1.html"
         ]
     },
     {
