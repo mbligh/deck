@@ -32,7 +32,7 @@ def main(command, argv=None):
                 try:
                     source.update(dry_run=args.dry_run, db=db)
                 except Exception as exc:
-                    print(f"INDEX FAILED {source.name}: {type(exc).__name__}", file=sys.stderr)
+                    print(f"INDEX FAILED {source.name}: {type(exc).__name__}: {exc}" if isinstance(exc, RuntimeError) else f"INDEX FAILED {source.name}: {type(exc).__name__}", file=sys.stderr)
                     failed = True
         if command in ("download", "run"):
             count = pipeline.download(db, selected, dry_run=args.dry_run, limit=args.limit, policy=policy)

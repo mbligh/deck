@@ -93,3 +93,5 @@ synchronization, reader API and replacement frontend.
 ## Article cleanup
 
 BBC tracking parameters at_medium, at_campaign and ocid are stripped only on BBC hosts. BBC Sounds, audio and programme URLs are excluded from indexing and downloading. Parsing prefers prose blocks and removes common interactive controls. Terminal downloads omit next_attempt. Site request_count counts attempted HTTP requests (including redirects and failures), and last_request records the start; historical counts are not reconstructed.
+
+RSS feed failures report the endpoint and HTTP status or parse exception; remaining feeds are processed and successful entries saved, with a nonzero command exit on partial failure.

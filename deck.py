@@ -249,14 +249,21 @@ class SourceRSS(Source):
 
     def update(self, *, dry_run=False, db=None):
         self.entries = []
+        failures = []
         for url in self.urls:
             print("SourceRSS", self.name, "UPDATE", url)
             try:
                 rss = feedparser.parse(url)
-                if rss.get("status", 200) >= 400 or (rss.bozo and not rss.entries):
-                    raise RuntimeError("Feed fetch or parse failed")
-            except http.client.IncompleteRead:
-                raise
+                status = rss.get("status", 200)
+                if status >= 400:
+                    raise RuntimeError(f"HTTP {status}")
+                if rss.get("bozo") and not rss.entries:
+                    raise RuntimeError(f"Feed parse failed: {rss.get('bozo_exception', 'unknown error')}")
+            except Exception as exc:
+                message = f"{url}: {type(exc).__name__}: {exc}"
+                failures.append(message)
+                print(f"FEED FAILED {self.name}: {message}", flush=True)
+                continue
             for r in rss.entries:
                 if self.rss_filter(r):
                     continue
@@ -265,7 +272,10 @@ class SourceRSS(Source):
                     self.entries.insert(0, EntryRSS(self, r))
                 except (ValueError, AttributeError, TypeError):
                     print("Skipping malformed feed entry")
-        return Source.update(self, dry_run=dry_run, db=db)
+        count = Source.update(self, dry_run=dry_run, db=db)
+        if failures:
+            raise RuntimeError(f"{len(failures)} of {len(self.urls)} feeds failed; indexed {count} entries from remaining feeds")
+        return count
 
 
 class SourceRugby(Source):

@@ -60,6 +60,14 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(row["summary"], "Résumé")
         self.assertEqual(row["time"], datetime.datetime(2026, 12, 9, 12, tzinfo=datetime.timezone.utc))
 
+    def test_partial_feed_failure(self):
+        source = deck.SourceRSS("Example", ["https://example.com/bad", "https://example.com/good"])
+        good = deck.feedparser.parse("<rss version='2.0'><channel><item><title>Good</title><link>https://example.com/a</link></item></channel></rss>")
+        with patch("deck.feedparser.parse", side_effect=[{"status": 403}, good]):
+            with self.assertRaisesRegex(RuntimeError, "1 of 2 feeds failed"):
+                source.update()
+        self.assertEqual(self.db.articles.count_documents({}), 1)
+
     def test_auction_id(self):
         source = deck.SourceLiveAuctioneers("Auctions", "https://example.com")
         source.entries = [deck.EntryLiveAuctioneers(source, {
