@@ -1,53 +1,90 @@
 # Deck
 
-## Purpose
-Predownload news articles and, eventually, forum threads from RSS/Atom feeds,
-configurable CSS selectors or site-specific scrapers. Store discoverable items
-and eventually extracted content in MongoDB Atlas for a separate reader.
+Predownload news articles and eventually forum threads from RSS/Atom feeds,
+CSS selectors or site-specific scrapers. Store articles in MongoDB Atlas for
+a separate reader. Python 3.13; legacy frontend/CGI is out of scope.
 
-## Current implementation
-- Python 3.13 backend; source adapters for RSS, rugby listings and auction catalogues.
-- Source definitions in `metadata/sources` (JSON, URL arrays, optional boolean
-  `time_enabled`). This checked-in file is authoritative for now.
-- Atlas database `deck`, one collection per source, unique index on `id`.
-  Atomic upserts update metadata and set `inserted` and fallback publication
-  time only when inserting. Existing duplicate IDs cause index creation to fail
-  rather than silently deleting records.
-- `./pull` polls all sources or named sources and returns nonzero if any fail.
-  `./show` lists definitions without connecting to the database.
-- `./find_latest_record "BBC"` queries the newest inserted record.
-- `./export_all` exports collections as BSON Extended JSON, preserving types.
-  It overwrites corresponding local exports; use deliberately.
-- Historic JSON exports are preserved in git; they have not been imported.
-  Old exports contain stringified dates and arrays and require explicit
-  normalization before migration.
-- Legacy CGI and HTML are not supported on Python 3.13 and will be replaced.
+## Backend
 
-## Setup
-Install the dependencies in requirements.txt (system packages are fine).
-Store the Atlas connection URI as a single plain-text line in `~/.mongodb/deck`,
-using a database user with readWrite access to deck (project deck / Cluster0).
-Restrict the file permissions with `chmod 600 ~/.mongodb/deck`.
-The home directory is that of the account running Deck.
-Do not commit credentials. No local database fallback is used.
-The database and its collections materialize on the first successful write
-or index creation. No database migration runs automatically.
+- **Indexer:** discovers article URLs and metadata. Existing RSS, rugby and
+  LiveAuctioneers adapters remain configured in `metadata/sources`.
+- **Downloader:** claims due articles, retrieves raw HTML and extracts readable
+  content. Indexing never resets already downloaded content or insertion time.
+- Atlas database `deck` uses two collections:
+
+| Collection | Fields |
+| --- | --- |
+| articles | Unique normalized `url`, `sources` array, title, summary, time, inserted, last_seen, source_metadata, download, raw_html, parse |
+| sites | Unique `_id` (hostname or configured group), next_allowed, lease_until, token |
+
+Normalization resolves relative URLs, lowercases host/scheme, strips fragments,
+default ports and common tracking query parameters, preserves meaningful query
+parameters and does not conflate HTTP with HTTPS or distinct paths.
+Publication time falls back to insertion time. Provider-specific metadata is
+nested; the latest discovery supplies the shared title/summary/metadata.
+
+Download status: pending, downloading, retry, succeeded, failed. Atomic claims
+increment attempts and issue a five-minute lease/token; expired claims can be
+recovered, and stale workers cannot finish new claims. Maximum five attempts,
+exponential backoff starting at five minutes, HTTP Retry-After honored for both
+article and site. Non-HTML, oversized content, permanent HTTP errors and known
+torrent/media links fail without fetching media files.
+
+Site policy is configured in `metadata/sites.json` (or `--site-config`):
+default three-second delay after each request, exact hostnames can share a named
+group and custom delay; BBC hosts are grouped. All downloader processes share
+site leases in Atlas, including across redirects. Maintain identical group
+configuration across workers. Each invocation works sequentially, scans past
+busy sites, and defers longer cooldowns to another invocation. No global
+cross-process concurrency cap is imposed.
+
+Raw HTML is stored as BSON binary (up to 4 MiB), with final URL and MIME type.
+Parsing is independent: pending, succeeded, failed, or skipped for known media.
+Successful downloads are saved before parsing; interrupted pending parsing is
+recovered on the next downloader run. Basic BeautifulSoup extraction prefers
+article/main/body, removes boilerplate and outputs text and escaped paragraph
+HTML; it is not a full reader-mode implementation. Raw HTML is untrusted and
+must not be directly rendered by the future frontend.
+
+## Setup and commands
+
+Install requirements.txt (system packages are fine). Store the Atlas URI as a
+single plain-text line in `~/.mongodb/deck` (chmod 600), with readWrite access
+to deck. No local fallback or committed credentials.
 
 ```sh
 ./show
-./pull BBC
-./pull
+./index BBC
+./download --source BBC --limit 100
+./run --source BBC
+./run --dry-run
+./index
+./download
 ```
 
-For tests, install requirements-test.txt and run:
+Commands are executable one-shot jobs, intended for cron. Writes are default;
+`--dry-run` makes no database mutations, including index creation and lease
+recovery. Index preview fetches feeds, download preview does not fetch pages.
+Run preview shows newly discovered URLs and separately previews the existing
+queue; it does not simulate insertion. Positional names and repeatable
+`--source` flags are supported; no selection means all sources. `./pull` is
+a compatibility alias for index. `./find_latest_record BBC` queries unified
+articles. `./export_all` writes current articles/sites to ignored exports/
+without overwriting historical data/metadata exports.
+
+Legacy article collections can be explicitly dropped by the operator; there
+is no automatic destructive migration. Indexing recreates the new schema.
+Historical exports remain in git, not imported.
+
+## Testing
+
+Install requirements-test.txt:
 ```sh
 python3 -m unittest discover -s tests -v
 ```
-Tests use an in-memory MongoDB substitute and do not contact Atlas.
+Tests use an in-memory MongoDB substitute and mocked HTTP.
 
 ## Future work
-Separate discovery from background article retrieval. Add generic CSS
-selectors, normalized article extraction, stored content and images, a
-persistent retry/status mechanism, and forum thread/post synchronization.
-A shared article collection and reader API can be introduced when designing
-the replacement frontend. No frontend changes are planned in this stage.
+
+Generic CSS indexers, richer article parsing, images and forum thread/post
+synchronization, reader API and replacement frontend.

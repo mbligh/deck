@@ -1,0 +1,307 @@
+"""Atlas-backed article discovery and download queue."""
+from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit, urljoin, unquote_plus
+from uuid import uuid4
+import json
+import time
+
+from bs4 import BeautifulSoup
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
+import requests
+
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+LEASE = timedelta(minutes=5)
+MAX_ATTEMPTS = 5
+MAX_BYTES = 4 * 1024 * 1024
+TRACKERS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
+HEADERS = {"User-Agent": "Deck/1.0 (article reader)"}
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def normalize_url(url, base=None):
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("Missing URL")
+    url = urljoin(base or "", url.strip())
+    if any(ord(c) < 32 or c.isspace() for c in url):
+        raise ValueError("Invalid URL whitespace")
+    p = urlsplit(url)
+    if p.scheme.lower() not in ("http", "https") or not p.hostname or p.username is not None:
+        raise ValueError("Expected an HTTP(S) URL without credentials")
+    host = p.hostname.lower().rstrip(".").encode("idna").decode()
+    if ":" in host:
+        host = "[" + host + "]"
+    port = p.port
+    if port and (p.scheme, port) not in (("http", 80), ("https", 443)):
+        host += f":{port}"
+    # Preserve meaningful parameters, order, encoding and repeated keys.
+    query = "&".join(q for q in p.query.split("&") if q and
+                     not unquote_plus(q.partition("=")[0]).lower().startswith("utm_") and
+                     unquote_plus(q.partition("=")[0]).lower() not in TRACKERS)
+    return urlunsplit((p.scheme.lower(), host, p.path or "/", query, ""))
+
+
+def ensure_indexes(db):
+    db.articles.create_index("url", unique=True)
+    db.articles.create_index([("download.status", 1), ("download.next_attempt", 1), ("inserted", 1)])
+    db.articles.create_index([("sources", 1), ("inserted", -1)])
+    db.sites.create_index("next_allowed")
+
+
+def index_entries(source, db=None, *, dry_run=False):
+    if not dry_run:
+        if db is None:
+            import deck
+            db = deck.get_database()
+        ensure_indexes(db)
+    count = 0
+    for entry in source.entries:
+        record = entry.json()
+        try:
+            url = normalize_url(record.pop("url", None), source.urls[0])
+        except ValueError:
+            continue
+        stamp = now()
+        # Keep provider data nested; never let it overwrite queue state.
+        metadata = {k: v for k, v in record.items() if k not in ("title", "summary", "time")}
+        fields = {k: record[k] for k in ("title", "summary", "time") if record.get(k) is not None}
+        fields.update(last_seen=stamp, source_metadata=metadata)
+        insert = {"inserted": stamp, "download": {"status": "pending", "attempts": 0,
+                    "next_attempt": stamp}, "parse": {"status": "pending"}}
+        if urlsplit(url).path.lower().endswith(".torrent") or urlsplit(url).hostname == "mega.nz":
+            insert["download"].update(status="failed", error="Non-article media link")
+            insert["parse"]["status"] = "skipped"
+        if "time" not in fields:
+            insert["time"] = stamp
+        if not dry_run:
+            update = {"$set": fields, "$setOnInsert": insert, "$addToSet": {"sources": source.name}}
+            try:
+                db.articles.update_one({"url": url}, update, upsert=True)
+            except DuplicateKeyError:
+                db.articles.update_one({"url": url}, update)
+        count += 1
+        print(f"{'PREVIEW' if dry_run else 'INDEX'} {source.name} {url}")
+    return count
+
+
+class SitePolicy:
+    def __init__(self, path=None):
+        path = Path(path or Path(__file__).parent / "metadata" / "sites.json")
+        config = json.loads(path.read_text())
+        self.default = float(config["default_delay_seconds"])
+        self.groups = {}
+        if not 0 <= self.default <= 3600:
+            raise ValueError("Invalid site delay")
+        for name, group in config["groups"].items():
+            delay = float(group.get("delay_seconds", self.default))
+            if not 0 <= delay <= 3600:
+                raise ValueError("Invalid site delay")
+            for host in group["hostnames"]:
+                host = host.lower().rstrip(".")
+                if host in self.groups:
+                    raise ValueError("Duplicate hostname in groups")
+                self.groups[host] = ("group:" + name, delay)
+
+    def resolve(self, url):
+        host = urlsplit(url).hostname
+        return self.groups.get(host, ("host:" + host, self.default))
+
+
+def eligible(stamp, sources=None):
+    query = {"$or": [
+        {"download.status": {"$in": ["pending", "retry"]}, "download.next_attempt": {"$lte": stamp}},
+        {"download.status": "downloading", "download.lease_until": {"$lte": stamp}}
+    ]}
+    if sources:
+        query["sources"] = {"$in": sources}
+    return query
+
+
+def acquire_site(db, key, stamp, token):
+    try:
+        db.sites.update_one({"_id": key}, {"$setOnInsert": {"next_allowed": EPOCH,
+                            "lease_until": EPOCH}}, upsert=True)
+    except DuplicateKeyError:
+        pass
+    return db.sites.find_one_and_update(
+        {"_id": key, "next_allowed": {"$lte": stamp}, "lease_until": {"$lte": stamp}},
+        {"$set": {"token": token, "lease_until": stamp + LEASE}},
+        return_document=ReturnDocument.AFTER)
+
+
+def release_site(db, key, token, delay):
+    stamp = now()
+    db.sites.update_one({"_id": key, "token": token}, {"$set": {
+        "next_allowed": stamp + timedelta(seconds=delay), "lease_until": stamp},
+        "$unset": {"token": ""}})
+
+
+def claim(db, candidate, stamp, token):
+    return db.articles.find_one_and_update(
+        {"_id": candidate["_id"], **eligible(stamp), "download.attempts": {"$lt": MAX_ATTEMPTS}},
+        {"$set": {"download.status": "downloading", "download.token": token,
+                  "download.lease_until": stamp + LEASE, "download.last_attempt": stamp},
+         "$inc": {"download.attempts": 1}}, return_document=ReturnDocument.AFTER)
+
+
+def finish(db, article, token, fields):
+    return db.articles.update_one({"_id": article["_id"], "download.token": token,
+                                  "download.status": "downloading"},
+        {"$set": fields, "$unset": {"download.token": "", "download.lease_until": ""}})
+
+
+class FetchFailure(Exception):
+    def __init__(self, reason, *, permanent=False, delay=0):
+        super().__init__(reason)
+        self.permanent = permanent
+        self.delay = delay
+
+
+def retry_delay(value):
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        try:
+            return max(0, (parsedate_to_datetime(value) - now()).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+
+def fetch(url, session, deadline):
+    with session.get(url, headers=HEADERS, timeout=(10, 15), stream=True,
+                     allow_redirects=False) as response:
+        status = response.status_code
+        if 300 <= status < 400 and response.headers.get("Location"):
+            return None, normalize_url(response.headers["Location"], url), None
+        if not 200 <= status < 300:
+            raise FetchFailure(f"HTTP {status}", permanent=400 <= status < 500 and
+                               status not in (408, 425, 429), delay=retry_delay(response.headers.get("Retry-After")))
+        media = response.headers.get("Content-Type", "").split(";")[0].lower().strip()
+        if media not in ("text/html", "application/xhtml+xml"):
+            raise FetchFailure("Non-HTML content: " + media, permanent=True)
+        raw = bytearray()
+        for chunk in response.iter_content(65536):
+            raw.extend(chunk)
+            if len(raw) > MAX_BYTES:
+                raise FetchFailure("HTML exceeds size limit", permanent=True)
+            if time.monotonic() > deadline:
+                raise FetchFailure("Download deadline exceeded")
+        return bytes(raw), None, media
+
+
+def parse_html(raw):
+    soup = BeautifulSoup(raw, "html.parser")
+    for node in soup.select("script, style, noscript, nav, header, footer, aside, iframe"):
+        node.decompose()
+    body = soup.select_one("article") or soup.select_one("main") or soup.body
+    if body is None:
+        raise ValueError("No article body")
+    text = body.get_text("\n", strip=True)
+    if not text:
+        raise ValueError("Empty article body")
+    # Parsed HTML is intentionally text-only safe markup.
+    import html
+    parsed = "<p>" + "</p><p>".join(html.escape(line) for line in text.splitlines()) + "</p>"
+    if len(parsed.encode()) + len(text.encode()) > MAX_BYTES:
+        raise ValueError("Parsed content exceeds size limit")
+    return {"parse.status": "succeeded", "parse.text": text, "parse.html": parsed}
+
+
+def download_one(db, candidate, policy, session):
+    token = uuid4().hex
+    url = candidate["url"]
+    key, delay = policy.resolve(url)
+    if not acquire_site(db, key, now(), token):
+        return False
+    article = None
+    try:
+        article = claim(db, candidate, now(), token)
+        if article is None:
+            return False
+        deadline = time.monotonic() + 90
+        try:
+            for hop in range(6):
+                if time.monotonic() > deadline:
+                    raise FetchFailure("Download deadline exceeded")
+                raw, redirect, media = fetch(url, session, deadline)
+                if redirect is None:
+                    break
+                release_site(db, key, token, delay)
+                key, delay = policy.resolve(redirect)
+                # A redirect can target the same group; wait for its cooldown
+                # without holding a site lock, bounded by the article deadline.
+                while not acquire_site(db, key, now(), token):
+                    if time.monotonic() > deadline:
+                        raise FetchFailure("Redirect site busy")
+                    time.sleep(0.5)
+                url = redirect
+            else:
+                raise FetchFailure("Too many redirects", permanent=True)
+        except (requests.RequestException, FetchFailure, ValueError) as exc:
+            extra = exc.delay if isinstance(exc, FetchFailure) else 0
+            delay = max(delay, extra)
+            permanent = isinstance(exc, FetchFailure) and exc.permanent
+            attempts = article["download"]["attempts"]
+            failed = permanent or attempts >= MAX_ATTEMPTS
+            finish(db, article, token, {"download.status": "failed" if failed else "retry",
+                   "download.error": str(exc) if isinstance(exc, FetchFailure) else type(exc).__name__,
+                   "download.next_attempt": now() + timedelta(seconds=max(extra, 300 * 2 ** (attempts - 1)))})
+        else:
+            # Durably save raw bytes first; interrupted parsing is recoverable.
+            result = finish(db, article, token, {"download.status": "succeeded",
+                     "download.completed": now(), "download.final_url": url,
+                     "download.content_type": media, "download.error": None,
+                     "raw_html": raw, "parse.status": "pending"})
+            release_site(db, key, token, delay)
+            if result.modified_count:
+                parse_pending(db, {"_id": article["_id"]})
+        return True
+    finally:
+        release_site(db, key, token, delay)
+
+
+def parse_pending(db, query=None):
+    for article in db.articles.find({"download.status": "succeeded", "parse.status": "pending", **(query or {})}):
+        try:
+            fields = parse_html(article["raw_html"])
+        except Exception as exc:
+            fields = {"parse.status": "failed", "parse.error": type(exc).__name__}
+        fields["parse.completed"] = now()
+        db.articles.update_one({"_id": article["_id"], "parse.status": "pending"}, {"$set": fields})
+
+
+def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
+    policy = policy or SitePolicy()
+    stamp = now()
+    query = eligible(stamp, sources)
+    if dry_run:
+        for article in db.articles.find(query, {"url": 1, "download": 1}).sort("inserted", 1).limit(limit):
+            print("PREVIEW", article["url"], article["download"]["status"])
+        return 0
+    ensure_indexes(db)
+    db.articles.update_many({**query, "download.attempts": {"$gte": MAX_ATTEMPTS}},
+        {"$set": {"download.status": "failed", "download.error": "Attempt limit reached"},
+         "$unset": {"download.token": "", "download.lease_until": ""}})
+    parse_pending(db, {"sources": {"$in": sources}} if sources else {})
+    count = 0
+    with requests.Session() as session:
+        # Scan past busy sites, until there is no immediately available work.
+        while count < limit:
+            progress = False
+            for candidate in db.articles.find(eligible(now(), sources), {"url": 1}).sort("inserted", 1):
+                if download_one(db, candidate, policy, session):
+                    count += 1
+                    progress = True
+                    if count >= limit:
+                        break
+            if not progress:
+                break
+            # Wait briefly for ordinary site cooldowns; long backoffs are
+            # deferred to the next invocation.
+            time.sleep(min(policy.default, 3))
+    return count

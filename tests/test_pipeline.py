@@ -1,0 +1,104 @@
+import unittest
+from unittest.mock import patch, Mock
+from datetime import timedelta
+import mongomock
+import requests
+import deck
+import pipeline as p
+
+
+class QueueTests(unittest.TestCase):
+    def setUp(self):
+        self.db = mongomock.MongoClient(tz_aware=True).deck
+        self.source = deck.Source("Example", "https://example.com")
+        self.source.entries = [deck.Entry(self.source, "1", "Title", link="https://example.com/a")]
+        p.index_entries(self.source, self.db)
+        self.article = self.db.articles.find_one()
+
+    def test_normalization(self):
+        self.assertEqual(p.normalize_url("HTTPS://EXAMPLE.com:443/a?id=1&utm_source=test#x"),
+                         "https://example.com/a?id=1")
+        self.assertEqual(p.normalize_url("../x", "https://example.com/a/b"), "https://example.com/x")
+        self.assertEqual(p.normalize_url("https://example.com/a?k=2&k=1"), "https://example.com/a?k=2&k=1")
+        for bad in ("javascript:x", "https://user:pass@example.com", None):
+            with self.assertRaises(ValueError):
+                p.normalize_url(bad)
+
+    def test_claim_recovery_and_fencing(self):
+        stamp = p.now()
+        first = p.claim(self.db, self.article, stamp, "a")
+        self.assertIsNotNone(first)
+        self.assertIsNone(p.claim(self.db, self.article, stamp, "b"))
+        second = p.claim(self.db, self.article, stamp + p.LEASE, "b")
+        self.assertEqual(second["download"]["attempts"], 2)
+        self.assertEqual(p.finish(self.db, first, "a", {"download.status": "succeeded"}).modified_count, 0)
+        self.assertEqual(p.finish(self.db, second, "b", {"download.status": "failed"}).modified_count, 1)
+
+    def test_site_groups_and_cooldown(self):
+        policy = p.SitePolicy()
+        key, delay = policy.resolve("https://www.bbc.com/a")
+        self.assertEqual(key, policy.resolve("https://www.bbc.co.uk/b")[0])
+        stamp = p.now()
+        self.assertIsNotNone(p.acquire_site(self.db, key, stamp, "a"))
+        self.assertIsNone(p.acquire_site(self.db, key, stamp, "b"))
+        p.release_site(self.db, key, "a", delay)
+        self.assertIsNone(p.acquire_site(self.db, key, p.now(), "b"))
+        self.assertIsNotNone(p.acquire_site(self.db, key, p.now()+timedelta(seconds=delay+1), "b"))
+        p.release_site(self.db, key, "a", 999)
+        self.assertEqual(self.db.sites.find_one()["token"], "b")
+
+    def test_success_reindex_and_dry_run(self):
+        raw = b"<html><article><p>Hello world</p></article></html>"
+        with patch.object(p, "fetch", return_value=(raw, None, "text/html")):
+            self.assertTrue(p.download_one(self.db, self.article, p.SitePolicy(), Mock()))
+        row = self.db.articles.find_one()
+        self.assertEqual(row["raw_html"], raw)
+        self.assertEqual(row["download"]["status"], "succeeded")
+        self.assertEqual(row["parse"]["text"], "Hello world")
+        p.index_entries(self.source, self.db)
+        other = deck.Source("Other", "https://example.com")
+        other.entries = [deck.Entry(other, "2", "Title", link="https://example.com/a#b")]
+        p.index_entries(other, self.db)
+        row = self.db.articles.find_one()
+        self.assertEqual(set(row["sources"]), {"Example", "Other"})
+        self.assertEqual(row["raw_html"], raw)
+        before = list(self.db.articles.find()), list(self.db.sites.find()), self.db.articles.index_information()
+        p.index_entries(self.source, self.db, dry_run=True)
+        p.download(self.db, dry_run=True)
+        self.assertEqual(before, (list(self.db.articles.find()), list(self.db.sites.find()), self.db.articles.index_information()))
+
+    def test_parse_failure_preserves_raw(self):
+        raw = b"<html></html>"
+        with patch.object(p, "fetch", return_value=(raw, None, "text/html")):
+            p.download_one(self.db, self.article, p.SitePolicy(), Mock())
+        row = self.db.articles.find_one()
+        self.assertEqual(row["download"]["status"], "succeeded")
+        self.assertEqual(row["parse"]["status"], "failed")
+        self.assertEqual(row["raw_html"], raw)
+
+    def test_retry_after(self):
+        with patch.object(p, "fetch", side_effect=p.FetchFailure("HTTP 429", delay=600)):
+            p.download_one(self.db, self.article, p.SitePolicy(), Mock())
+        row = self.db.articles.find_one()
+        self.assertEqual(row["download"]["status"], "retry")
+        self.assertGreater(row["download"]["next_attempt"], p.now()+timedelta(seconds=590))
+        self.assertGreater(self.db.sites.find_one()["next_allowed"], p.now()+timedelta(seconds=590))
+
+    def test_exhausted_lease(self):
+        self.db.articles.update_one({}, {"$set": {"download.attempts": p.MAX_ATTEMPTS,
+            "download.status": "downloading", "download.lease_until": p.EPOCH}})
+        self.assertEqual(p.download(self.db), 0)
+        self.assertEqual(self.db.articles.find_one()["download"]["status"], "failed")
+
+    def test_dry_run_empty_database(self):
+        db = mongomock.MongoClient().deck
+        p.index_entries(self.source, db, dry_run=True)
+        p.download(db, dry_run=True)
+        self.assertEqual(db.list_collection_names(), [])
+
+    def test_redirect_throttled(self):
+        with patch.object(p, "fetch", side_effect=[(None, "https://other.test/a", None),
+                (b"<html><body>OK</body></html>", None, "text/html")]):
+            p.download_one(self.db, self.article, p.SitePolicy(), Mock())
+        self.assertEqual(self.db.sites.count_documents({}), 2)
+        self.assertEqual(self.db.articles.find_one()["download"]["final_url"], "https://other.test/a")

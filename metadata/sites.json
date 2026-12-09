@@ -1,0 +1,6 @@
+{
+  "default_delay_seconds": 3,
+  "groups": {
+    "bbc": {"hostnames": ["bbc.com", "www.bbc.com", "bbc.co.uk", "www.bbc.co.uk", "feeds.bbci.co.uk"], "delay_seconds": 3}
+  }
+}

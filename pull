@@ -1,32 +1,5 @@
-#!/usr/bin/python3
-import argparse
-import sys
-import deck
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Poll configured Deck sources")
-    parser.add_argument("sources", nargs="*")
-    args = parser.parse_args()
-    unknown = set(args.sources) - deck.source_lookup.keys()
-    if unknown:
-        parser.error("Unknown sources: " + ", ".join(sorted(unknown)))
-    try:
-        deck.get_database()  # Require explicit configuration before any network fetch.
-    except RuntimeError as exc:
-        parser.error(str(exc))
-    failed = False
-    for source in deck.sources:
-        if args.sources and source.name not in args.sources:
-            continue
-        print(source)
-        try:
-            source.update()
-        except Exception as exc:
-            print(f"UPDATE OF {source.name} FAILED: {type(exc).__name__}", file=sys.stderr)
-            failed = True
-    return int(failed)
-
+#!/usr/bin/env python3
+from commands import main
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main("index"))

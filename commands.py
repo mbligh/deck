@@ -1,0 +1,43 @@
+"""One-shot executable entry points, matching PVR's repeatable source flag."""
+import argparse
+import sys
+import deck
+import pipeline
+
+
+def main(command, argv=None):
+    parser = argparse.ArgumentParser(description=f"Deck {command}: index and/or download articles")
+    parser.add_argument("sources", nargs="*", choices=None)
+    parser.add_argument("--source", action="append", default=[], choices=deck.source_lookup)
+    parser.add_argument("--dry-run", action="store_true", help="Never mutate Atlas")
+    if command != "index":
+        parser.add_argument("--limit", type=int, default=100)
+        parser.add_argument("--site-config")
+    args = parser.parse_args(argv)
+    selected = list(dict.fromkeys(args.sources + args.source))
+    if set(selected) - deck.source_lookup.keys():
+        parser.error("Unknown source")
+    if command != "index" and args.limit < 1:
+        parser.error("--limit must be positive")
+    try:
+        policy = pipeline.SitePolicy(args.site_config) if command != "index" else None
+        db = None if args.dry_run and command == "index" else deck.get_database()
+        if db is not None:
+            db.command("ping")
+        failed = False
+        if command in ("index", "run"):
+            for source in deck.sources:
+                if selected and source.name not in selected:
+                    continue
+                try:
+                    source.update(dry_run=args.dry_run, db=db)
+                except Exception as exc:
+                    print(f"INDEX FAILED {source.name}: {type(exc).__name__}", file=sys.stderr)
+                    failed = True
+        if command in ("download", "run"):
+            count = pipeline.download(db, selected, dry_run=args.dry_run, limit=args.limit, policy=policy)
+            print(f"Download attempts: {count}")
+        return int(failed)
+    except Exception as exc:
+        print(f"Deck {command} failed: {type(exc).__name__}", file=sys.stderr)
+        return 1

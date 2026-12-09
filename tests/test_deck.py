@@ -27,18 +27,18 @@ class BackendTests(unittest.TestCase):
 
     def test_atomic_upsert(self):
         source = deck.Source("Example", "https://example.com")
-        source.entries = [deck.Entry(source, "id", "First")]
+        source.entries = [deck.Entry(source, "id", "First", link="https://example.com/a")]
         source.update()
-        first = self.db.Example.find_one()
-        source.entries = [deck.Entry(source, "id", "Second")]
+        first = self.db.articles.find_one()
+        source.entries = [deck.Entry(source, "id", "Second", link="https://EXAMPLE.com/a#fragment")]
         source.update()
-        self.assertEqual(self.db.Example.count_documents({}), 1)
-        second = self.db.Example.find_one()
+        self.assertEqual(self.db.articles.count_documents({}), 1)
+        second = self.db.articles.find_one()
         self.assertEqual(second["title"], "Second")
         self.assertEqual(second["inserted"], first["inserted"])
         self.assertEqual(second["time"], first["time"])
         with self.assertRaises(DuplicateKeyError):
-            self.db.Example.insert_one({"id": "id"})
+            self.db.articles.insert_one({"url": "https://example.com/a"})
         self.assertEqual(source.find_latest_record()["title"], "Second")
 
     def test_publication_time_and_unicode(self):
@@ -52,7 +52,7 @@ class BackendTests(unittest.TestCase):
         )
         with patch("deck.feedparser.parse", return_value=parsed):
             source.update()
-        row = self.db.Example.find_one()
+        row = self.db.articles.find_one()
         self.assertEqual(row["title"], "Café")
         self.assertEqual(row["summary"], "Résumé")
         self.assertEqual(row["time"], datetime.datetime(2026, 12, 9, 12, tzinfo=datetime.timezone.utc))
@@ -64,7 +64,7 @@ class BackendTests(unittest.TestCase):
             "photos": ["photo"], "title": "Chair"
         })]
         deck.Source.update(source)
-        self.assertEqual(self.db.Auctions.find_one()["id"], "123")
+        self.assertEqual(self.db.articles.find_one()["source_metadata"]["id"], "123")
 
     def test_export_roundtrip(self):
         original = {"id": "example", "time": datetime.datetime.now(datetime.timezone.utc), "urls": ["one", "two"]}

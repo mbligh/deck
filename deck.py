@@ -117,7 +117,7 @@ class Entry:
         data["id"] = self.id
         data["title"] = self.title
         data["summary"] = self.summary
-        data["link"] = self.link
+        data["url"] = self.link
 
         if self.source.time_enabled:
             data["time"] = self.time
@@ -158,7 +158,7 @@ class EntryRugby(Entry):
         Entry.__init__(self, source)
         # print(f"EntryRugby | {title} | {torrent} | {streaming}")
         self.id = os.path.basename(torrent) if torrent else streaming
-        self.link = torrent or streaming
+        self.link = streaming or torrent
         # base = torrent.rstrip(".torrent").rstrip(".mkv")
 
         self.date = title.split()[-1]
@@ -186,7 +186,7 @@ class EntryRugby(Entry):
 class EntryLiveAuctioneers(Entry):
     def __init__(self, source, item):
         Entry.__init__(self, source)
-        print("EntryLiveAuctioneers", item)
+
         self.json_data = dict(item)
         self.id = str(item["itemId"])
         self.title = item.get("title", self.id)
@@ -216,39 +216,19 @@ class Source:
         self.name = name
         if not name or re.search(r'[/\."$]', name) or name in ("sources", "users"):
             raise ValueError(f"Invalid source name: {name}")
-        self.collection = name
+
         self.urls = urls if type(urls) is list else [urls]
         self.dirname = os.path.dirname(self.urls[0])
         self.entries = []
         self.time_enabled = time_enabled # disable this if the source provides garbage time
 
 
-    def update(self):
-        if not self.entries:
-            return
-        collection = get_database()[self.collection]
-        collection.create_index("id", unique=True)
-        for entry in self.entries:
-            if not entry.id:
-                raise ValueError(f"Entry has no ID: {entry}")
-            record = entry.json()
-            now = datetime.datetime.now(datetime.timezone.utc)
-            on_insert = {"inserted": now}
-            if not record.get("time"):
-                record.pop("time", None)
-                on_insert["time"] = now
-            result = collection.update_one(
-                {"id": entry.id},
-                {"$set": record, "$setOnInsert": on_insert},
-                upsert=True,
-            )
-            if result.upserted_id is not None:
-                print(f"INSERT {self.name} {entry.id} {entry.title}")
-
+    def update(self, *, dry_run=False, db=None):
+        from pipeline import index_entries
+        return index_entries(self, db, dry_run=dry_run)
 
     def find(self, *args, **kwargs):
-        return get_database()[self.collection].find(*args, **kwargs)
-
+        return get_database().articles.find({"sources": self.name}, *args, **kwargs)
 
     def find_latest_record(self):
         return next(self.find().sort([("inserted", -1), ("_id", -1)]).limit(1), None)
@@ -267,24 +247,29 @@ class SourceRSS(Source):
                 return True
         return False
 
-    def update(self):
+    def update(self, *, dry_run=False, db=None):
         self.entries = []
         for url in self.urls:
             print("SourceRSS", self.name, "UPDATE", url)
             try:
                 rss = feedparser.parse(url)
+                if rss.get("status", 200) >= 400 or (rss.bozo and not rss.entries):
+                    raise RuntimeError("Feed fetch or parse failed")
             except http.client.IncompleteRead:
-                continue
+                raise
             for r in rss.entries:
                 if self.rss_filter(r):
                     continue
                 # Make sure we end up with oldest first here
-                self.entries.insert(0, EntryRSS(self, r))
-        Source.update(self)
+                try:
+                    self.entries.insert(0, EntryRSS(self, r))
+                except (ValueError, AttributeError, TypeError):
+                    print("Skipping malformed feed entry")
+        return Source.update(self, dry_run=dry_run, db=db)
 
 
 class SourceRugby(Source):
-    def update(self):
+    def update(self, *, dry_run=False, db=None):
         self.entries = []
         for url in self.urls:
             soup = getSoup(url)
@@ -307,12 +292,12 @@ class SourceRugby(Source):
                 except:
                     print(row.prettify())
                     raise
-        Source.update(self)
+        return Source.update(self, dry_run=dry_run, db=db)
 
 
 # https://www.liveauctioneers.com/content/catalog/417714?page=1&pageSize=9999
 class SourceLiveAuctioneers(Source):
-    def update(self):
+    def update(self, *, dry_run=False, db=None):
         self.entries = []
         for url in self.urls:
             try:
@@ -324,11 +309,9 @@ class SourceLiveAuctioneers(Source):
             data_url = f"https://www.liveauctioneers.com/content/catalog/{catalog}"
             json_data = json.loads(getUrl(data_url + "?page=1&pageSize=9999"))
             for item in json_data['payload']['items']:
-                print(item)
                 self.entries.append(EntryLiveAuctioneers(self, item))
-                print(self.entries[-1])
 
-        Source.update(self)
+        return Source.update(self, dry_run=dry_run, db=db)
 
 
 def mongoDB_doc_to_json(doc, tz=pytz.utc):
