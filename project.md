@@ -25,8 +25,10 @@ and eventually extracted content in MongoDB Atlas for a separate reader.
 
 ## Setup
 Install the dependencies in requirements.txt (system packages are fine).
-Set MONGODB_URI in the environment to the Atlas connection string for the
-deck project / Cluster0, using a database user with readWrite access to deck.
+Store the Atlas connection URI as a single plain-text line in `~/.mongodb/deck`,
+using a database user with readWrite access to deck (project deck / Cluster0).
+Restrict the file permissions with `chmod 600 ~/.mongodb/deck`.
+The home directory is that of the account running Deck.
 Do not commit credentials. No local database fallback is used.
 The database and its collections materialize on the first successful write
 or index creation. No database migration runs automatically.

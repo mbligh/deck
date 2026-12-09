@@ -79,17 +79,30 @@ class BackendTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
-    def test_missing_uri(self):
-        deck.get_database.cache_clear()
-        with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "MONGODB_URI"):
-                deck.get_database()
-
-    def test_database_selection(self):
+    def setUp(self):
         deck.get_database.cache_clear()
         self.addCleanup(deck.get_database.cache_clear)
-        with patch.dict(os.environ, {"MONGODB_URI": "mongodb+srv://example.invalid"}):
-            with patch("deck.pymongo.MongoClient") as client:
-                self.assertIs(deck.get_database(), client.return_value["deck"])
-                deck.get_database()
-                client.assert_called_once_with("mongodb+srv://example.invalid", tz_aware=True)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        home = Path(directory.name)
+        self.path = home / ".mongodb" / "deck"
+        self.path.parent.mkdir()
+        home_patch = patch("deck.Path.home", return_value=home)
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
+
+    def test_missing_uri(self):
+        with self.assertRaisesRegex(RuntimeError, "Cannot read MongoDB credentials"):
+            deck.get_database()
+
+    def test_invalid_uri(self):
+        self.path.write_text("not a URI", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "Expected a MongoDB connection URI"):
+            deck.get_database()
+
+    def test_database_selection(self):
+        self.path.write_text("mongodb+srv://example.invalid\n", encoding="utf-8")
+        with patch("deck.pymongo.MongoClient") as client:
+            self.assertIs(deck.get_database(), client.return_value["deck"])
+            deck.get_database()
+            client.assert_called_once_with("mongodb+srv://example.invalid", tz_aware=True)

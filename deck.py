@@ -12,9 +12,13 @@ from urllib.parse import urljoin, urlparse
 
 @lru_cache(maxsize=1)
 def get_database():
-    uri = os.environ.get("MONGODB_URI")
-    if not uri:
-        raise RuntimeError("Set MONGODB_URI to the Atlas connection string")
+    path = Path.home() / ".mongodb" / "deck"
+    try:
+        uri = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        raise RuntimeError(f"Cannot read MongoDB credentials from {path}") from None
+    if not uri.startswith(("mongodb+srv://", "mongodb://")):
+        raise RuntimeError(f"Expected a MongoDB connection URI in {path}")
     return pymongo.MongoClient(uri, tz_aware=True)["deck"]
 
 
