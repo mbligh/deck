@@ -6,6 +6,8 @@ from urllib.parse import urlsplit, urlunsplit, urljoin, unquote_plus
 from uuid import uuid4
 import json
 import time
+import subprocess
+import tempfile
 
 from bs4 import BeautifulSoup
 from pymongo import ReturnDocument
@@ -68,6 +70,9 @@ class BBCDownloader(Downloader):
 
 
 class BloombergDownloader(Downloader):
+    def fetch(self, url, session, deadline):
+        return fetch_curl(url, deadline)
+
     def accept_url(self, url):
         return not urlsplit(url).path.startswith(("/news/audio/", "/news/videos/"))
 
@@ -241,6 +246,52 @@ def fetch(url, session, deadline):
             if time.monotonic() > deadline:
                 raise FetchFailure("Download deadline exceeded")
         return bytes(raw), None, media
+
+
+def fetch_curl(url, deadline):
+    """Fetch one HTTP hop using standard curl, without following redirects."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise FetchFailure("Download deadline exceeded")
+    with tempfile.TemporaryDirectory() as directory:
+        body = Path(directory) / "body"
+        headers = Path(directory) / "headers"
+        try:
+            result = subprocess.run(
+                ["curl", "--disable", "--silent", "--show-error",
+                 "--proto", "=http,https", "--connect-timeout", "10",
+                 "--max-time", str(remaining), "--max-filesize", str(MAX_BYTES),
+                 "--user-agent", HEADERS["User-Agent"],
+                 "--dump-header", str(headers), "--output", str(body),
+                 "--write-out", "%{http_code}", "--", url],
+                capture_output=True, timeout=remaining + 1, check=False)
+        except FileNotFoundError:
+            raise FetchFailure("curl executable not found on PATH")
+        except subprocess.TimeoutExpired:
+            raise FetchFailure("Download deadline exceeded")
+        if result.returncode:
+            if result.returncode == 63:
+                raise FetchFailure("HTML exceeds size limit", permanent=True)
+            raise FetchFailure(f"curl exit {result.returncode}")
+        status = int(result.stdout)
+        # The final header block excludes interim and proxy CONNECT responses.
+        blocks = headers.read_bytes().replace(b"\r\n", b"\n").strip().split(b"\n\n")
+        from email.parser import BytesParser
+        response_headers = BytesParser().parsebytes(blocks[-1].partition(b"\n")[2])
+        if 300 <= status < 400 and response_headers.get("Location"):
+            return None, normalize_url(response_headers["Location"], url), None
+        if not 200 <= status < 300:
+            raise FetchFailure(f"HTTP {status}", permanent=400 <= status < 500 and
+                               status not in (408, 425, 429),
+                               delay=retry_delay(response_headers.get("Retry-After")))
+        media = response_headers.get("Content-Type", "").split(";")[0].lower().strip()
+        if media not in ("text/html", "application/xhtml+xml"):
+            raise FetchFailure("Non-HTML content: " + media, permanent=True)
+        with body.open("rb") as stream:
+            raw = stream.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise FetchFailure("HTML exceeds size limit", permanent=True)
+        return raw, None, media
 
 
 def parse_html(raw):

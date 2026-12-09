@@ -137,3 +137,9 @@ class QueueTests(unittest.TestCase):
             row = self.db.articles.find_one()
             self.assertEqual(row["parse"]["status"], "skipped")
             self.assertEqual(row["download"]["attempts"], 0)
+
+    def test_bloomberg_curl_dispatch(self):
+        with patch.object(p, "fetch_curl", return_value=(b"html", None, "text/html")) as fetch:
+            result = p.BloombergDownloader().fetch("https://www.bloomberg.com/news/a", Mock(), 123)
+            self.assertEqual(result, (b"html", None, "text/html"))
+            fetch.assert_called_once_with("https://www.bloomberg.com/news/a", 123)

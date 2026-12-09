@@ -101,3 +101,5 @@ Bloomberg discovery uses the business news RSS feed at https://www.bloomberg.com
 ## Downloader adapters
 
 `pipeline.py` defines Downloader, BBCDownloader and BloombergDownloader. Hostname dispatch selects an adapter for indexing acceptance, each HTTP redirect hop and parsing (using the final URL). Base fetch uses requests and returns raw bytes, redirect URL and MIME type. Base parsing uses BeautifulSoup. BBC and Bloomberg override URL acceptance; Bloomberg audio/video pages are skipped without network requests. Queue state, leases, retry and throttling remain shared. Existing terminal records are not rewritten.
+
+BloombergDownloader overrides fetch to use standard curl from PATH. Curl configuration files are disabled, redirects are handled by the shared queue, and HTTP status, MIME, Retry-After, deadline and size checks are retained. Other hosts use requests. Install curl using the system package manager.
