@@ -102,3 +102,21 @@ class QueueTests(unittest.TestCase):
             p.download_one(self.db, self.article, p.SitePolicy(), Mock())
         self.assertEqual(self.db.sites.count_documents({}), 2)
         self.assertEqual(self.db.articles.find_one()["download"]["final_url"], "https://other.test/a")
+
+    def test_bbc_tracking_and_audio(self):
+        self.assertEqual(p.normalize_url("https://www.bbc.co.uk/news/a?at_medium=RSS&at_campaign=rss&ocid=x&id=2"), "https://www.bbc.co.uk/news/a?id=2")
+        self.assertEqual(p.normalize_url("https://example.com/a?ocid=x"), "https://example.com/a?ocid=x")
+        self.source.entries = [deck.Entry(self.source, "2", "Audio", link="https://www.bbc.co.uk/sounds/play/123")]
+        self.assertEqual(p.index_entries(self.source, self.db), 0)
+
+    def test_clean_paragraphs(self):
+        result = p.parse_html(b"<article><button>Share</button><p>Save</p><p>Real <a>article</a> text.</p></article>")
+        self.assertEqual(result["parse.text"], "Real article text.")
+
+    def test_request_count_and_terminal_state(self):
+        with patch.object(p, "fetch", return_value=(b"<article><p>OK</p></article>", None, "text/html")):
+            p.download_one(self.db, self.article, p.SitePolicy(), Mock())
+        self.assertNotIn("next_attempt", self.db.articles.find_one()["download"])
+        site = self.db.sites.find_one()
+        self.assertEqual(site["request_count"], 1)
+        self.assertIn("last_request", site)

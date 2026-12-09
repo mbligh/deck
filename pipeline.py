@@ -17,6 +17,8 @@ LEASE = timedelta(minutes=5)
 MAX_ATTEMPTS = 5
 MAX_BYTES = 4 * 1024 * 1024
 TRACKERS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
+BBC_HOSTS = {"bbc.com", "www.bbc.com", "bbc.co.uk", "www.bbc.co.uk"}
+BBC_TRACKERS = {"at_medium", "at_campaign", "ocid"}
 HEADERS = {"User-Agent": "Deck/1.0 (article reader)"}
 
 
@@ -40,10 +42,16 @@ def normalize_url(url, base=None):
     if port and (p.scheme, port) not in (("http", 80), ("https", 443)):
         host += f":{port}"
     # Preserve meaningful parameters, order, encoding and repeated keys.
+    trackers = TRACKERS | (BBC_TRACKERS if p.hostname.lower().rstrip(".") in BBC_HOSTS else set())
     query = "&".join(q for q in p.query.split("&") if q and
                      not unquote_plus(q.partition("=")[0]).lower().startswith("utm_") and
-                     unquote_plus(q.partition("=")[0]).lower() not in TRACKERS)
+                     unquote_plus(q.partition("=")[0]).lower() not in trackers)
     return urlunsplit((p.scheme.lower(), host, p.path or "/", query, ""))
+
+
+def is_audio_page(url):
+    p = urlsplit(url)
+    return p.hostname in BBC_HOSTS and p.path.startswith(("/sounds/", "/audio/", "/programmes/"))
 
 
 def ensure_indexes(db):
@@ -65,6 +73,8 @@ def index_entries(source, db=None, *, dry_run=False):
         try:
             url = normalize_url(record.pop("url", None), source.urls[0])
         except ValueError:
+            continue
+        if is_audio_page(url):
             continue
         stamp = now()
         # Keep provider data nested; never let it overwrite queue state.
@@ -141,6 +151,13 @@ def release_site(db, key, token, delay):
         "$unset": {"token": ""}})
 
 
+def record_request(db, key, token):
+    result = db.sites.update_one({"_id": key, "token": token, "lease_until": {"$gt": now()}},
+        {"$set": {"last_request": now()}, "$inc": {"request_count": 1}})
+    if not result.matched_count:
+        raise FetchFailure("Site lease lost")
+
+
 def claim(db, candidate, stamp, token):
     return db.articles.find_one_and_update(
         {"_id": candidate["_id"], **eligible(stamp), "download.attempts": {"$lt": MAX_ATTEMPTS}},
@@ -150,9 +167,13 @@ def claim(db, candidate, stamp, token):
 
 
 def finish(db, article, token, fields):
+    unset = {"download.token": "", "download.lease_until": ""}
+    if fields.get("download.status") in ("succeeded", "failed"):
+        unset["download.next_attempt"] = ""
+        fields = {k: v for k, v in fields.items() if k != "download.next_attempt"}
     return db.articles.update_one({"_id": article["_id"], "download.token": token,
                                   "download.status": "downloading"},
-        {"$set": fields, "$unset": {"download.token": "", "download.lease_until": ""}})
+        {"$set": fields, "$unset": unset})
 
 
 class FetchFailure(Exception):
@@ -196,12 +217,18 @@ def fetch(url, session, deadline):
 
 def parse_html(raw):
     soup = BeautifulSoup(raw, "html.parser")
-    for node in soup.select("script, style, noscript, nav, header, footer, aside, iframe"):
+    for node in soup.select("script, style, noscript, nav, header, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], [data-testid*=share], [data-testid*=bookmark], [data-testid*=subscribe]"):
         node.decompose()
     body = soup.select_one("article") or soup.select_one("main") or soup.body
     if body is None:
         raise ValueError("No article body")
-    text = body.get_text("\n", strip=True)
+    # Keep prose paragraphs intact, including inline links and emphasis.
+    blocks = body.find_all(["p", "h1", "h2", "h3", "h4", "li", "figcaption", "blockquote"])
+    noise = {"share", "save", "subscribe", "bookmark", "add as preferred on google", "play"}
+    lines = [node.get_text(" ", strip=True) for node in blocks if not node.find(["p", "li", "blockquote"])]
+    if not lines:
+        lines = body.get_text("\n", strip=True).splitlines()
+    text = "\n".join(line for line in lines if line and line.casefold() not in noise)
     if not text:
         raise ValueError("Empty article body")
     # Parsed HTML is intentionally text-only safe markup.
@@ -228,6 +255,9 @@ def download_one(db, candidate, policy, session):
             for hop in range(6):
                 if time.monotonic() > deadline:
                     raise FetchFailure("Download deadline exceeded")
+                if is_audio_page(url):
+                    raise FetchFailure("Non-article audio page", permanent=True)
+                record_request(db, key, token)
                 raw, redirect, media = fetch(url, session, deadline)
                 if redirect is None:
                     break
@@ -286,7 +316,7 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
     ensure_indexes(db)
     db.articles.update_many({**query, "download.attempts": {"$gte": MAX_ATTEMPTS}},
         {"$set": {"download.status": "failed", "download.error": "Attempt limit reached"},
-         "$unset": {"download.token": "", "download.lease_until": ""}})
+         "$unset": {"download.token": "", "download.lease_until": "", "download.next_attempt": ""}})
     parse_pending(db, {"sources": {"$in": sources}} if sources else {})
     count = 0
     with requests.Session() as session:
