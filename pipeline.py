@@ -49,9 +49,37 @@ def normalize_url(url, base=None):
     return urlunsplit((p.scheme.lower(), host, p.path or "/", query, ""))
 
 
-def is_audio_page(url):
-    p = urlsplit(url)
-    return p.hostname in BBC_HOSTS and p.path.startswith(("/sounds/", "/audio/", "/programmes/"))
+class Downloader:
+    """Site-specific hooks; queue and site leases remain in the pipeline."""
+    def accept_url(self, url):
+        return True
+
+    def fetch(self, url, session, deadline):
+        """Return (raw HTML bytes, redirect URL, MIME type)."""
+        return fetch(url, session, deadline)
+
+    def parse_html(self, raw):
+        return parse_html(raw)
+
+
+class BBCDownloader(Downloader):
+    def accept_url(self, url):
+        return not urlsplit(url).path.startswith(("/sounds/", "/audio/", "/programmes/"))
+
+
+class BloombergDownloader(Downloader):
+    def accept_url(self, url):
+        return not urlsplit(url).path.startswith(("/news/audio/", "/news/videos/"))
+
+
+def downloader_for(url):
+    host = urlsplit(url).hostname
+    if host in BBC_HOSTS:
+        return BBCDownloader()
+    if host in ("bloomberg.com", "www.bloomberg.com"):
+        return BloombergDownloader()
+    return Downloader()
+
 
 
 def ensure_indexes(db):
@@ -74,7 +102,7 @@ def index_entries(source, db=None, *, dry_run=False):
             url = normalize_url(record.pop("url", None), source.urls[0])
         except ValueError:
             continue
-        if is_audio_page(url):
+        if not downloader_for(url).accept_url(url):
             continue
         stamp = now()
         # Keep provider data nested; never let it overwrite queue state.
@@ -242,6 +270,13 @@ def parse_html(raw):
 def download_one(db, candidate, policy, session):
     token = uuid4().hex
     url = candidate["url"]
+    if not downloader_for(url).accept_url(url):
+        # Skip queued media without claiming a site or counting a network attempt.
+        db.articles.update_one({"_id": candidate["_id"], **eligible(now())},
+            {"$set": {"download.status": "failed", "download.error": "Non-article media page",
+                      "parse.status": "skipped"},
+             "$unset": {"download.token": "", "download.lease_until": "", "download.next_attempt": ""}})
+        return False
     key, delay = policy.resolve(url)
     if not acquire_site(db, key, now(), token):
         return False
@@ -255,10 +290,11 @@ def download_one(db, candidate, policy, session):
             for hop in range(6):
                 if time.monotonic() > deadline:
                     raise FetchFailure("Download deadline exceeded")
-                if is_audio_page(url):
-                    raise FetchFailure("Non-article audio page", permanent=True)
+                downloader = downloader_for(url)
+                if not downloader.accept_url(url):
+                    raise FetchFailure("Non-article media page", permanent=True)
                 record_request(db, key, token)
-                raw, redirect, media = fetch(url, session, deadline)
+                raw, redirect, media = downloader.fetch(url, session, deadline)
                 if redirect is None:
                     break
                 release_site(db, key, token, delay)
@@ -298,7 +334,7 @@ def download_one(db, candidate, policy, session):
 def parse_pending(db, query=None):
     for article in db.articles.find({"download.status": "succeeded", "parse.status": "pending", **(query or {})}):
         try:
-            fields = parse_html(article["raw_html"])
+            fields = downloader_for(article["download"].get("final_url") or article["url"]).parse_html(article["raw_html"])
         except Exception as exc:
             fields = {"parse.status": "failed", "parse.error": type(exc).__name__}
         fields["parse.completed"] = now()

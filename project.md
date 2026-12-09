@@ -97,3 +97,7 @@ BBC tracking parameters at_medium, at_campaign and ocid are stripped only on BBC
 RSS feed failures report the endpoint and HTTP status or parse exception; remaining feeds are processed and successful entries saved, with a nonzero command exit on partial failure.
 
 Bloomberg discovery uses the business news RSS feed at https://www.bloomberg.com/feeds/business/news.rss.
+
+## Downloader adapters
+
+`pipeline.py` defines Downloader, BBCDownloader and BloombergDownloader. Hostname dispatch selects an adapter for indexing acceptance, each HTTP redirect hop and parsing (using the final URL). Base fetch uses requests and returns raw bytes, redirect URL and MIME type. Base parsing uses BeautifulSoup. BBC and Bloomberg override URL acceptance; Bloomberg audio/video pages are skipped without network requests. Queue state, leases, retry and throttling remain shared. Existing terminal records are not rewritten.

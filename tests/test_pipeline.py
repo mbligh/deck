@@ -120,3 +120,20 @@ class QueueTests(unittest.TestCase):
         site = self.db.sites.find_one()
         self.assertEqual(site["request_count"], 1)
         self.assertIn("last_request", site)
+
+    def test_downloader_selection_and_media(self):
+        self.assertIsInstance(p.downloader_for("https://www.bloomberg.com/news/a"), p.BloombergDownloader)
+        self.assertIsInstance(p.downloader_for("https://www.bbc.co.uk/news/a"), p.BBCDownloader)
+        self.assertIs(type(p.downloader_for("https://example.com/a")), p.Downloader)
+        for kind in ("audio", "videos"):
+            url = f"https://www.bloomberg.com/news/{kind}/example"
+            self.source.entries = [deck.Entry(self.source, "2", "Media", link=url)]
+            self.assertEqual(p.index_entries(self.source, self.db), 0)
+            self.db.articles.update_one({"_id": self.article["_id"]}, {"$set": {"url": url, "download.status": "pending", "download.next_attempt": p.now()}})
+            candidate = self.db.articles.find_one()
+            with patch.object(p, "fetch") as fetch:
+                self.assertFalse(p.download_one(self.db, candidate, p.SitePolicy(), Mock()))
+                fetch.assert_not_called()
+            row = self.db.articles.find_one()
+            self.assertEqual(row["parse"]["status"], "skipped")
+            self.assertEqual(row["download"]["attempts"], 0)
