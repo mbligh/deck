@@ -2,75 +2,110 @@
     {
         "name": "Economist",
         "format": "RSS",
-        "urls": "http://www.economist.com/rss/the_world_this_week_rss.xml"
+        "urls": [
+            "http://www.economist.com/rss/the_world_this_week_rss.xml"
+        ]
     },
     {
         "name": "Economist Science",
         "format": "RSS",
-        "urls": "http://www.economist.com/rss/science_and_technology_rss.xml"
+        "urls": [
+            "http://www.economist.com/rss/science_and_technology_rss.xml"
+        ]
     },
     {
         "name": "Economist Report",
         "format": "RSS",
-        "urls": "https://www.economist.com/special-report/rss.xml"
+        "urls": [
+            "https://www.economist.com/special-report/rss.xml"
+        ]
     },
     {
         "name": "Slashdot",
         "format": "RSS",
-        "urls": "http://rss.slashdot.org/Slashdot/slashdotMain"
+        "urls": [
+            "http://rss.slashdot.org/Slashdot/slashdotMain"
+        ]
     },
     {
         "name": "BBC",
         "format": "RSS",
-        "urls": "['http://feeds.bbci.co.uk/news/world/us_and_canada/rss.xml', 'http://feeds.bbci.co.uk/news/technology/rss.xml', 'http://feeds.bbci.co.uk/news/science_and_environment/rss.xml', 'http://feeds.bbci.co.uk/news/world/rss.xml', 'http://www.bbc.com/future/feed.rss', 'http://www.bbc.com/culture/feed.rss']"
+        "urls": [
+            "http://feeds.bbci.co.uk/news/world/us_and_canada/rss.xml",
+            "http://feeds.bbci.co.uk/news/technology/rss.xml",
+            "http://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
+            "http://feeds.bbci.co.uk/news/world/rss.xml",
+            "http://www.bbc.com/future/feed.rss",
+            "http://www.bbc.com/culture/feed.rss"
+        ]
     },
     {
         "name": "Bloomberg",
         "format": "RSS",
-        "urls": "['http://www.newslookup.com/rss/business/bloomberg.rss', 'https://www.bloomberg.com/politics/feeds/site.xml']"
+        "urls": [
+            "http://www.newslookup.com/rss/business/bloomberg.rss",
+            "https://www.bloomberg.com/politics/feeds/site.xml"
+        ]
     },
     {
         "name": "iplayer Food",
         "format": "RSS",
-        "time_enabled": "false",
-        "urls": "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00057.rss"
+        "time_enabled": false,
+        "urls": [
+            "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00057.rss"
+        ]
     },
     {
         "name": "iplayer History",
         "format": "RSS",
-        "time_enabled": "false",
-        "urls": "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00060.rss"
+        "time_enabled": false,
+        "urls": [
+            "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00060.rss"
+        ]
     },
     {
         "name": "iplayer Science Nature",
         "format": "RSS",
-        "time_enabled": "false",
-        "urls": "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00064.rss"
+        "time_enabled": false,
+        "urls": [
+            "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00064.rss"
+        ]
     },
     {
         "name": "iplayer Rugby",
         "format": "RSS",
-        "time_enabled": "false",
-        "urls": "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00087.rss"
+        "time_enabled": false,
+        "urls": [
+            "https://bbc-rss.herokuapp.com/rss/tv/available/genre/C00087.rss"
+        ]
     },
     {
         "name": "Wall Street Journal",
         "format": "RSS",
-        "urls": "https://feeds.a.dj.com/rss/RSSWorldNews.xml"
+        "urls": [
+            "https://feeds.a.dj.com/rss/RSSWorldNews.xml"
+        ]
     },
     {
         "name": "Car Talk",
         "format": "RSS",
-        "urls": "https://feeds.npr.org/510208/podcast.xml"
+        "urls": [
+            "https://feeds.npr.org/510208/podcast.xml"
+        ]
     },
     {
         "name": "Rugby",
         "format": "Rugby",
-        "urls": ["https://www.sport-video.org.ua/rugby.html", "https://www.sport-video.org.ua/rugby1.html"]
+        "urls": [
+            "https://www.sport-video.org.ua/rugby.html",
+            "https://www.sport-video.org.ua/rugby1.html"
+        ]
     },
     {
         "name": "LiveAuctioneers",
         "format": "LiveAuctioneers",
-        "urls": "https://www.liveauctioneers.com/catalog/417714_bill-bell-estate-lebanon-nj/"
+        "urls": [
+            "https://www.liveauctioneers.com/catalog/417714_bill-bell-estate-lebanon-nj/"
+        ]
     }
 ]

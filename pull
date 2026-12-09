@@ -1,24 +1,32 @@
 #!/usr/bin/python3
-import sys, time
+import argparse
+import sys
 import deck
 
-source_names = [s.name for s in deck.sources]
-source_not_found = False
-for source in sys.argv[1:]:
-    if not source in source_names:
-        print('Source "%s" not found' % source)
-        source_not_found = True
 
-if source_not_found:
-    sys.exit(1)
+def main():
+    parser = argparse.ArgumentParser(description="Poll configured Deck sources")
+    parser.add_argument("sources", nargs="*")
+    args = parser.parse_args()
+    unknown = set(args.sources) - deck.source_lookup.keys()
+    if unknown:
+        parser.error("Unknown sources: " + ", ".join(sorted(unknown)))
+    try:
+        deck.get_database()  # Require explicit configuration before any network fetch.
+    except RuntimeError as exc:
+        parser.error(str(exc))
+    failed = False
+    for source in deck.sources:
+        if args.sources and source.name not in args.sources:
+            continue
+        print(source)
+        try:
+            source.update()
+        except Exception as exc:
+            print(f"UPDATE OF {source.name} FAILED: {type(exc).__name__}", file=sys.stderr)
+            failed = True
+    return int(failed)
 
-for source in deck.sources:
-    if len(sys.argv) > 1 and source.name not in sys.argv:
-        continue
-    print("===============================================================================")
-    print(source)
-#    try:
-    source.update()
-    #except:
-     #   print("UPDATE OF", source.name, "FAILED")
-#        continue
+
+if __name__ == "__main__":
+    sys.exit(main())

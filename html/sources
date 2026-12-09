@@ -60,7 +60,6 @@
             <td>
                 <select id="type" name="type">
                   <option value="RSS">RSS</option>
-                  <option value="YouTubePlaylistID">YouTube</option>
                 </select>
                 <input type="submit" value="ADD">
             </td>

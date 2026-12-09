@@ -35,8 +35,6 @@ if source_name in deck.source_lookup:
         if deck.filter_link(entry['link']):
             continue
         # print(entry['link'], "UNFILTERED")
-        # if deck.pocketable(entry['link']):       # move this test to pull time.
-          #  entry['link']= 'pocket.cgi?url=' + urllib.parse.quote_plus(entry['link'])
         json_entries.append(entry)
 
     if sort_order == "title":

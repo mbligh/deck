@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import os, sys, json, cgi, pytz, urllib
+import sys
 import deck
 
 source = deck.source_lookup[sys.argv[1]]

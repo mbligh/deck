@@ -1,0 +1,95 @@
+import datetime
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import mongomock
+from pymongo.errors import DuplicateKeyError
+import deck
+
+
+class BackendTests(unittest.TestCase):
+    def setUp(self):
+        self.db = mongomock.MongoClient(tz_aware=True).deck
+        self.patch = patch.object(deck, "get_database", return_value=self.db)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def test_all_sources(self):
+        sources = deck.load_sources()
+        self.assertEqual(len(sources), 14)
+        self.assertEqual(len(deck.source_lookup["BBC"].urls), 6)
+        self.assertEqual(len(deck.source_lookup["Bloomberg"].urls), 2)
+        self.assertFalse(deck.source_lookup["iplayer Rugby"].time_enabled)
+
+    def test_atomic_upsert(self):
+        source = deck.Source("Example", "https://example.com")
+        source.entries = [deck.Entry(source, "id", "First")]
+        source.update()
+        first = self.db.Example.find_one()
+        source.entries = [deck.Entry(source, "id", "Second")]
+        source.update()
+        self.assertEqual(self.db.Example.count_documents({}), 1)
+        second = self.db.Example.find_one()
+        self.assertEqual(second["title"], "Second")
+        self.assertEqual(second["inserted"], first["inserted"])
+        self.assertEqual(second["time"], first["time"])
+        with self.assertRaises(DuplicateKeyError):
+            self.db.Example.insert_one({"id": "id"})
+        self.assertEqual(source.find_latest_record()["title"], "Second")
+
+    def test_publication_time_and_unicode(self):
+        source = deck.SourceRSS("Example", "https://example.com")
+        parsed = deck.feedparser.parse(
+                "<rss version='2.0'><channel><item><guid>test</guid>"
+                "<title>Café</title><link>https://example.com/a</link>"
+                "<description>Résumé</description>"
+                "<pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate>"
+                "</item></channel></rss>"
+        )
+        with patch("deck.feedparser.parse", return_value=parsed):
+            source.update()
+        row = self.db.Example.find_one()
+        self.assertEqual(row["title"], "Café")
+        self.assertEqual(row["summary"], "Résumé")
+        self.assertEqual(row["time"], datetime.datetime(2026, 12, 9, 12, tzinfo=datetime.timezone.utc))
+
+    def test_auction_id(self):
+        source = deck.SourceLiveAuctioneers("Auctions", "https://example.com")
+        source.entries = [deck.EntryLiveAuctioneers(source, {
+            "itemId": 123, "sellerId": 1, "catalogId": 2,
+            "photos": ["photo"], "title": "Chair"
+        })]
+        deck.Source.update(source)
+        self.assertEqual(self.db.Auctions.find_one()["id"], "123")
+
+    def test_export_roundtrip(self):
+        original = {"id": "example", "time": datetime.datetime.now(datetime.timezone.utc), "urls": ["one", "two"]}
+        self.db.Example.insert_one(original)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "export"
+            deck.export_collection(self.db.Example, path)
+            deck.import_collection(path, self.db.Restored)
+            self.assertEqual(self.db.Example.find_one(), self.db.Restored.find_one())
+            with self.assertRaises(ValueError):
+                deck.import_collection(path, self.db.Restored, drop=True)
+
+
+class ConfigurationTests(unittest.TestCase):
+    def test_missing_uri(self):
+        deck.get_database.cache_clear()
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "MONGODB_URI"):
+                deck.get_database()
+
+    def test_database_selection(self):
+        deck.get_database.cache_clear()
+        self.addCleanup(deck.get_database.cache_clear)
+        with patch.dict(os.environ, {"MONGODB_URI": "mongodb+srv://example.invalid"}):
+            with patch("deck.pymongo.MongoClient") as client:
+                self.assertIs(deck.get_database(), client.return_value["deck"])
+                deck.get_database()
+                client.assert_called_once_with("mongodb+srv://example.invalid", tz_aware=True)

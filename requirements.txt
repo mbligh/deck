@@ -1,0 +1,6 @@
+pymongo>=4.10,<5
+feedparser>=6,<7
+beautifulsoup4>=4.12,<5
+requests>=2.32,<3
+python-dateutil>=2.9,<3
+pytz

@@ -1,8 +1,7 @@
 #!/usr/bin/python3
 import feedparser, pprint, pymongo, requests, time, os, re, datetime, pytz, json, http
-# import youtube_dl, youtube
-import yt_dlp
-from collections import OrderedDict
+from pathlib import Path
+from functools import lru_cache
 import bs4
 BeautifulSoup = bs4.BeautifulSoup
 from dateutil import parser
@@ -11,19 +10,19 @@ from urllib.parse import urljoin, urlparse
 
 # TODO: make sources a tree rather than a flat list
 
-client = pymongo.MongoClient("mongodb://titus:27017")
-db_source = client.deck
-db_metadata = client.deck_metadata
+@lru_cache(maxsize=1)
+def get_database():
+    uri = os.environ.get("MONGODB_URI")
+    if not uri:
+        raise RuntimeError("Set MONGODB_URI to the Atlas connection string")
+    return pymongo.MongoClient(uri, tz_aware=True)["deck"]
 
-db_users = db_metadata["users"]
-db_sources = db_metadata["sources"]
-
-# youtube_api = youtube.API('', '', api_key='REDACTED')
 
 def getUrl(url):
     agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
-    response = requests.get(url, headers={'User-agent': agent, 'Accept-Encoding':'utf-8'})
-    return(response.text)
+    response = requests.get(url, timeout=30, headers={'User-agent': agent, 'Accept-Encoding':'utf-8'})
+    response.raise_for_status()
+    return response.text
 
 
 def getSoup(url):
@@ -36,12 +35,12 @@ def getSoup(url):
 
 
 def scrub(string):
-    return str(string).encode('utf-8').decode('ascii','ignore')
+    return str(string)
 
 
 def sanitize_filename(filename):
-    filename = re.sub('[\s_-]+', '_', scrub(filename))
-    filename = re.sub('[^\w._]', '', filename).strip()
+    filename = re.sub(r'[\s_-]+', '_', scrub(filename))
+    filename = re.sub(r'[^\w._]', '', filename).strip()
     return filename
 
 
@@ -100,58 +99,6 @@ def sanitize_html(html):
     return html
 
 
-# There's no reliable API way to go from a custom URL page
-# It's NOT the same as username even if that works for most cases (try "garnerish")
-def youtube_channelid_from_url(url):
-    url = url.rstrip('/')
-    if url.endswith("/videos"):
-        url = url[:-7]
-    for link in getSoup(url).find_all("link"):
-        if link.get("href", "").startswith("https://www.youtube.com/channel/UC"):
-            return re.sub(r".*/", "", link["href"])
-
-
-def youtube_videos(url):
-    # Get these into an ordered list. Oldest to Newest.
-    # Playlists seem to come oldest to newest, user video sets newest to oldest
-    # https://github.com/ytdl-org/youtube-dl/blob/master/README.md#embedding-youtube-dl
-    ydl = yt_dlp.YoutubeDL({"restrictfilenames":True, "dump_json": True, "extract_flat":True,
-                                "quiet":True, "no_warnings": True,})
-    info = ydl.extract_info(url, download=False)
-    if info.get('extractor') == 'youtube:user':
-        if info.get('url', '').startswith("https://www.youtube.com/playlist?list="):
-            return youtube_videos(info['url'])
-    try:
-        return info['entries']
-    except:
-        print(scrub(info))
-        raise
-
-
-def youtube_playlistItems(playlistId, limit=600, already_id=None):
-    items = []
-    nextPageToken = None
-    # Want to return when we hit one we already knew about here.
-    # Results are newest -> oldest.
-    print("get_playlistItems", playlistId, "limit=%s" % limit, "already_id=%s" % already_id)
-    for i in range(limit//50):
-        playlistItems = youtube_api.get("playlistItems", playlistId=playlistId, maxResults=50, pageToken=nextPageToken)
-        print("get_playlistItems", playlistId, nextPageToken, len(playlistItems["items"]))
-        halt = False
-        for item in playlistItems["items"]:
-            if already_id is not None and already_id == item["snippet"]["resourceId"]["videoId"]:
-                halt = True
-                break
-            items.append(item) # if out of order problems appear, could append whole 50 ?
-        if halt:
-            break
-        if "nextPageToken" in playlistItems:
-            nextPageToken = playlistItems["nextPageToken"]
-        else:
-            break
-    return items[::-1]        # reverse the list for insert, oldest -> newest
-
-
 class Entry:
     def __init__(self, source, uid=None, title=None, summary=None, link=None, time=None):
         self.source = source
@@ -161,7 +108,8 @@ class Entry:
         self.link = link
         self.time = time
 
-    def json(self, data={}):
+    def json(self, data=None):
+        data = dict(data or {})
         data["id"] = self.id
         data["title"] = self.title
         data["summary"] = self.summary
@@ -176,13 +124,12 @@ class Entry:
 
 
 class EntryRSS(Entry):
-# http://tips.slaw.ca/2019/technology/rss-feed-for-a-youtube-channel-or-playlist/
 # https://github.com/RSS-Bridge/rss-bridge
     def __init__(self, source, rss):
         Entry.__init__(self, source)
         self.rss = rss
         try:
-            self.id = scrub(rss.get("id", rss.link))
+            self.id = scrub(rss.get("id") or rss.get("link") or "")
             self.title = scrub(rss.title)
             self.summary = sanitize_html(rss.get("summary", ""))
             self.link = rss.link if "link" in rss else None
@@ -206,19 +153,19 @@ class EntryRugby(Entry):
     def __init__(self, source, title, torrent, streaming):
         Entry.__init__(self, source)
         # print(f"EntryRugby | {title} | {torrent} | {streaming}")
-        self.id = os.path.basename(torrent)
+        self.id = os.path.basename(torrent) if torrent else streaming
+        self.link = torrent or streaming
         # base = torrent.rstrip(".torrent").rstrip(".mkv")
 
         self.date = title.split()[-1]
-        assert re.match("(\d\d)\.(\d\d)\.(\d\d\d\d)$", self.date), \
+        assert re.match(r"(\d\d)\.(\d\d)\.(\d\d\d\d)$", self.date), \
                 f"EntryRugby found no date in title: {title}"
-        self.date = re.sub("(\d\d)\.(\d\d)\.(\d\d\d\d)$", r"\3/\2/\1", self.date)
-        self.title = re.sub(" [\d\.]+$", r" ", title) + self.date
+        self.date = re.sub(r"(\d\d)\.(\d\d)\.(\d\d\d\d)$", r"\3/\2/\1", self.date)
+        self.title = re.sub(r" [\d\.]+$", r" ", title) + self.date
 
         try:
             self.time = parser.parse(self.date).astimezone(UTC)
         except:
-            print(base)
             print(self.date)
             raise
         self.summary = self.title
@@ -236,10 +183,13 @@ class EntryLiveAuctioneers(Entry):
     def __init__(self, source, item):
         Entry.__init__(self, source)
         print("EntryLiveAuctioneers", item)
-        self.json_data = item
-        main_image = item["photos"][0]        # This might fail?
+        self.json_data = dict(item)
+        self.id = str(item["itemId"])
+        self.title = item.get("title", self.id)
+        main_image = (item.get("photos") or [None])[0]        # This might fail?
         spec = f'{item["sellerId"]}/{item["catalogId"]}/{item["itemId"]}_{main_image}_x.jpg'
-        self.json_data["image_url"] = "https://p1.liveauctioneers.com/" + spec
+        if main_image:
+            self.json_data["image_url"] = "https://p1.liveauctioneers.com/" + spec
         self.link = f"https://www.liveauctioneers.com/item/{item['itemId']}"
 
 
@@ -260,7 +210,8 @@ class EntryTorrent(Entry):
 class Source:
     def __init__(self, name, urls, time_enabled=True, title_search=None):
         self.name = name
-        assert not re.search(name, r'[/\. "$]'), 'Invalid character /\. "$ in Source name:' + name
+        if not name or re.search(r'[/\."$]', name) or name in ("sources", "users"):
+            raise ValueError(f"Invalid source name: {name}")
         self.collection = name
         self.urls = urls if type(urls) is list else [urls]
         self.dirname = os.path.dirname(self.urls[0])
@@ -269,37 +220,34 @@ class Source:
 
 
     def update(self):
+        if not self.entries:
+            return
+        collection = get_database()[self.collection]
+        collection.create_index("id", unique=True)
         for entry in self.entries:
-            assert entry.id, "Entry has no ID: %s" % scrub(entry)
+            if not entry.id:
+                raise ValueError(f"Entry has no ID: {entry}")
             record = entry.json()
-            now = datetime.datetime.utcnow()
-            result = db_source[self.collection].update({"id":entry.id}, {"$set":record}, upsert=True)
-            if not result["updatedExisting"]:
-                record["inserted"] = now
-                if not record.get("time", None):
-                    record["time"] = now
-                db_source[self.collection].update({"id":entry.id}, record)
-                print(f'INSERT {self.name} {record["id"]} {record.get("time", None)} "{record["title"]}"')
-                print(record)
-            # We want _id to be a sequence number here. Not sure how that works with upsert.
-            # id is uniqueness, and _id is sequence? Always go oldest to newest
-            # Seems like we want to use the insert time, but only if upsert was insert, not update
-
-
-    def first_insert():
-        pass
+            now = datetime.datetime.now(datetime.timezone.utc)
+            on_insert = {"inserted": now}
+            if not record.get("time"):
+                record.pop("time", None)
+                on_insert["time"] = now
+            result = collection.update_one(
+                {"id": entry.id},
+                {"$set": record, "$setOnInsert": on_insert},
+                upsert=True,
+            )
+            if result.upserted_id is not None:
+                print(f"INSERT {self.name} {entry.id} {entry.title}")
 
 
     def find(self, *args, **kwargs):
-        return db_source[self.collection].find(*args, **kwargs)  # returns a mongodb cursor
+        return get_database()[self.collection].find(*args, **kwargs)
 
 
     def find_latest_record(self):
-        cursor = self.find({"$query": {}, "$orderby": {"$natural" : -1}}).limit(1)
-        try:
-            return cursor.next()
-        except StopIteration:
-            return None
+        return next(self.find().sort([("inserted", -1), ("_id", -1)]).limit(1), None)
 
 
     def __repr__(self):
@@ -311,7 +259,7 @@ class SourceRSS(Source):
 
     def rss_filter(self, rss_entry):
         for (substr, field) in SourceRSS.filters.get(self.name, []):
-            if substr in rss_entry[field]:
+            if substr in rss_entry.get(field, ""):
                 return True
         return False
 
@@ -342,7 +290,7 @@ class SourceRugby(Source):
                     if not title:
                         continue                          # Invalid row
                     title = title.text
-                    if not re.search(" \d+\d+\.\d+\d+\.\d+\d+", title):    # Oddball eg. weekly summary
+                    if not re.search(r" \d+\d+\.\d+\d+\.\d+\d+", title):    # Oddball eg. weekly summary
                         continue
                     torrent = streaming = None
                     for a in row.find_all("a", href=True):
@@ -365,7 +313,7 @@ class SourceLiveAuctioneers(Source):
         for url in self.urls:
             try:
                 assert url.startswith("https://www.liveauctioneers.com/")
-                catalog = re.match("^\d+", urlparse(url).path.rstrip('/').split('/')[-1])[0]
+                catalog = re.match(r"^\d+", urlparse(url).path.rstrip('/').split('/')[-1])[0]
             except:
                 print(f"Invalid URL {url}")
                 raise
@@ -377,65 +325,6 @@ class SourceLiveAuctioneers(Source):
                 print(self.entries[-1])
 
         Source.update(self)
-
-
-class SourceYouTubePlaylist(Source):        # via youtube-dl. No dates.
-    # To find the channel ID, go to the page, do view source and search for "channelId"
-    # If you want a whole channel, there's a hidden "uploads" playlist for each channel.
-    # Seems to be re.sub('^UC', 'UU', channel_id)
-    def update(self):
-        self.entries = []
-        for url in self.urls:
-            for video in youtube_videos(url):
-                # Make sure we add oldest first here
-                self.entries.append(Entry(self,
-                    link = "https://www.youtube.com/watch?v=" + video["url"],
-                    uid = video["id"],
-                    title = scrub(video["title"]),
-                ))
-        Source.update(self)
-
-deprecated = """
-
-class SourceYouTubeChannel(Source):        # via youtube-dl
-    def update(self):
-        self.entries = []
-        for url in self.urls:
-            print("SourceYouTubeChannel", url)
-            for video in youtube_videos(url):
-                # Make sure we add oldest first here
-                self.entries.insert(0, Entry(self,
-                    link = "https://www.youtube.com/watch?v=" + video["url"],
-                    uid = video["id"],
-                    title = scrub(video["title"]),
-                ))
-        # print("\n".join([e.title for e in self.entries]))
-        Source.update(self)
-
-
-# If you want a whole channel, there's a hidden "uploads" playlist for each channel.
-# Seems to be re.sub('^UC', 'UU', channel_id)
-class SourceYouTubePlaylistID(Source):       # via youtube API
-    def update(self):
-        latest_record = self.find_latest_record()
-        latest_id = latest_record["id"] if latest_record else None
-        self.entries = []
-        for url in self.urls:
-            plid = re.sub(r'.*\?list=', '', url) # Cache this on __init__ or something.
-            for item in youtube_playlistItems(plid, limit=1000, already_id=latest_id):
-                # TODO: error handling robustness
-                if not item["snippet"]["resourceId"]["kind"] == "youtube#video":
-                    continue
-                vid = item["snippet"]["resourceId"]["videoId"]
-                # Make sure we add oldest first here
-                self.entries.append(Entry(self,
-                    link = "https://www.youtube.com/watch?v=" + vid,
-                    uid = vid,
-                    title = scrub(item["snippet"]["title"]),
-                    time = parser.parse(item["snippet"]["publishedAt"]).astimezone(UTC)
-                ))
-        Source.update(self)
-"""
 
 
 def mongoDB_doc_to_json(doc, tz=pytz.utc):
@@ -453,50 +342,36 @@ def mongoDB_doc_to_json(doc, tz=pytz.utc):
             result[k] = str(v)
     return result
 
-unpocketable_prefix = ["bbc.co.uk/programmes/", "youtube", "www.youtube"]
-unpocketable_postfix = [".torrent"]
-
 def urlbody(url):
     parsed = urlparse(url)
     return parsed.netloc + parsed.path
 
-def pocketable(url):
-    stripped = urlbody(url)
-    for prefix in unpocketable_prefix:
-        if stripped.startswith(prefix):
-            return False
-    for postfix in unpocketable_postfix:
-        if stripped.endswith(postfix):
-            return False
-    return True
-
 
 def export_all(data_path, metadata_path):
-    for collection in db_metadata.collection_names():
-        target = os.path.join(metadata_path, collection)
-        print("EXPORT", collection, target)
-        export_collection(db_metadata[collection], target)
-
-    for collection in db_source.collection_names():
-        target = os.path.join(data_path, collection)
-        print("EXPORT", collection, target)
-        export_collection(db_source[collection], target)
+    db = get_database()
+    for name in db.list_collection_names():
+        target = Path(metadata_path if name in ("sources", "users") else data_path) / name
+        export_collection(db[name], target)
 
 
 def export_collection(collection, filename):
-    records = [mongoDB_doc_to_json(doc) for doc in collection.find()]
-    json.dump(records, open(filename, "w"), indent=4)
+    from bson import json_util
+    records = list(collection.find())
+    Path(filename).write_text(json_util.dumps(records, indent=4), encoding="utf-8")
     print(len(records), " ---> ", filename)
 
 
 def import_collection(filename, collection, drop=False):
-    data = json.load(open(filename, "r"))
-    assert type(data) is list, "Top data type in %s is %s" % (filename, type(data))
+    from bson import json_util
     if drop:
-        collection.drop()
-    for row in data:
-        collection.insert(row)
+        raise ValueError("Destructive imports are not supported")
+    data = json_util.loads(Path(filename).read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError("Expected a JSON array")
+    if data:
+        collection.insert_many(data)
     print(len(data), " <--- ", filename)
+
 
 filter_link_regex = ["^www.bloomberg.com/?$",
                      "^www.bloomberg.com/news/audio/",
@@ -511,29 +386,36 @@ def filter_link(url):
             return True
     return False
 
-# TODO: make this lazy eval, load on first use.
-sources = []
-# for row in db_sources.find():
-for row in json.load(open("/home/mbligh/src/deck/metadata/sources"))[-1:]:
-    # Dynamically build this from subclassess of Source? or just drop the check?
-    # assert row["format"] in ["RSS", "YouTubePlaylist", "YouTubeChannel", "Rugby"]
-    class_type = eval('Source' + row["format"])
-    time_enabled = json.loads(row["time_enabled"]) if "time_enabled" in row else True
-    title_search = json.loads(row["title_search"]) if "title_search" in row else None
+SOURCE_TYPES = {
+    "RSS": SourceRSS,
+    "Rugby": SourceRugby,
+    "LiveAuctioneers": SourceLiveAuctioneers,
+}
 
-    sources.append(class_type(row["name"], row["urls"], time_enabled=time_enabled,
-                     title_search=title_search))
-x = """
-    expression = 'Source' + row["format"] + '(row["name"], row["urls"]'
-    if "time_enabled" in row:
-        expression += ", time_enabled=" + row["time_enabled"].title() # true/false -> True/False
-    if "title_search" in row:
-        expression += ", time_enabled=" + row["time_enabled"].title() # true/false -> True/False
-    for parameter in ["time_enabled", "title_search"]:
-        if parameter in row:
-            value = row[parameter]
-            expression += ", " + parameter + "=value"
-    sources.append(eval(expression + ')'))
-"""
 
-source_lookup = dict( (source.name, source) for source in sources )
+def load_sources(path=None):
+    path = Path(path) if path else Path(__file__).resolve().parent / "metadata" / "sources"
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    result = []
+    for row in rows:
+        urls = row["urls"]
+        if isinstance(urls, str):
+            urls = [urls]
+        if not isinstance(urls, list) or not urls or not all(
+            isinstance(url, str) and url.startswith(("http://", "https://")) for url in urls
+        ):
+            raise ValueError(f"Invalid URLs for {row['name']}")
+        enabled = row.get("time_enabled", True)
+        if isinstance(enabled, str):
+            enabled = json.loads(enabled)
+        if not isinstance(enabled, bool):
+            raise ValueError(f"Invalid time_enabled for {row['name']}")
+        handler = SOURCE_TYPES[row["format"]]
+        result.append(handler(row["name"], urls, time_enabled=enabled))
+    if len({source.name for source in result}) != len(result):
+        raise ValueError("Duplicate source names")
+    return result
+
+
+sources = load_sources()
+source_lookup = {source.name: source for source in sources}

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import os, sys, json, cgi, pytz, urllib
+import os
 import deck
 
 deck_top = os.path.dirname(os.path.realpath(__file__))
