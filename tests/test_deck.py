@@ -22,7 +22,7 @@ class BackendTests(unittest.TestCase):
         sources = deck.load_sources()
         self.assertEqual(len(sources), 9)
         self.assertEqual(len(deck.source_lookup["BBC"].urls), 6)
-        self.assertEqual(len(deck.source_lookup["Bloomberg"].urls), 2)
+        self.assertEqual(deck.source_lookup["Bloomberg"].urls, ["https://www.bloomberg.com/feeds/business/news.rss"])
         self.assertNotIn("Rugby", deck.source_lookup)
         self.assertFalse(any(name.startswith("iplayer ") for name in deck.source_lookup))
         self.assertIn("Car Talk", deck.source_lookup)

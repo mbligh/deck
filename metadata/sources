@@ -43,8 +43,7 @@
         "name": "Bloomberg",
         "format": "RSS",
         "urls": [
-            "http://www.newslookup.com/rss/business/bloomberg.rss",
-            "https://www.bloomberg.com/politics/feeds/site.xml"
+            "https://www.bloomberg.com/feeds/business/news.rss"
         ]
     },
     {
