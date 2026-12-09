@@ -1,0 +1,23 @@
+#!/usr/bin/python3
+import os, sys, requests, time, subprocess, pprint
+from pocket import Pocket
+# https://github.com/tapanpandita/pocket/blob/master/pocket.py
+
+access_token='f539c5c7-3b29-fdcb-5530-f639ac'
+consumer_key='94073-80c11a048911317a2f034fca'   # deck app.
+
+def get_access_token():
+    request_token = Pocket.get_request_token(consumer_key='94073-80c11a048911317a2f034fca')
+    auth_url = Pocket.get_auth_url(code=request_token) # , redirect_uri=redirect_uri)
+    print(auth_url)
+    user_credentials = Pocket.get_credentials(consumer_key=consumer_key, code=request_token)
+    return user_credentials['access_token']
+
+pocket_instance = Pocket(consumer_key, access_token)
+
+for url in sys.argv[1:]:
+    (body, headers) = pocket_instance.add(url)
+    print(url)
+    pprint.pprint(body)
+    print(body['item']['item_id'])
+    print()

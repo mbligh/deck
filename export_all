@@ -1,0 +1,7 @@
+#!/usr/bin/python3
+import os, sys, json, cgi, pytz, urllib
+import deck
+
+deck_top = os.path.dirname(os.path.realpath(__file__))
+
+deck.export_all(os.path.join(deck_top, "data"), os.path.join(deck_top, "metadata"))

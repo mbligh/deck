@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Deck Sources</title>
+    <script src="https://ajax.googleapis.com/ajax/libs/angularjs/1.6.9/angular.min.js"></script>
+
+    <style>
+        th, td, p, input {
+            font:14px Verdana;
+        }
+        table {
+          border-collapse: collapse;
+          width: 100%;
+        }
+
+        table, th, td
+        {
+            padding: 2px 3px;
+        }
+
+        th {
+            font-weight:bold;
+            text-align: center;
+        }
+
+        td {
+          text-align: left;
+        }
+
+        tr:nth-child(even) {background-color: #f2f2f2;}
+    </style>
+</head>
+
+<body>
+
+<div ng-app="myApp" ng-controller="mySources">
+
+<ul>
+  <li ng-repeat="x in myData">
+    {{ x.name + ', ' + x.url + ', ' + x.type }}
+  </li>
+</ul>
+
+</div>
+
+<script>
+var app = angular.module('myApp', []);
+app.controller('mySources', function($scope, $http) {
+  $http.get("sources.cgi").then(function (response) {
+      $scope.myData = response.data.sources;
+  });
+});
+</script>
+
+</body>
+</html>
+<!--
+https://stackoverflow.com/questions/40844000/tabular-representation-of-mongodb-database-with-express-and-angular
+-->
+</body>
+</html>
+
+

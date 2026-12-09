@@ -1,0 +1,5 @@
+#!/usr/bin/python3
+import deck
+
+for source in deck.sources:
+    print("%-20s %-40s %s" % (type(source).__name__[6:], source.name, source.urls))

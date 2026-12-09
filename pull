@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+import sys, time
+import deck
+
+source_names = [s.name for s in deck.sources]
+source_not_found = False
+for source in sys.argv[1:]:
+    if not source in source_names:
+        print('Source "%s" not found' % source)
+        source_not_found = True
+
+if source_not_found:
+    sys.exit(1)
+
+for source in deck.sources:
+    if len(sys.argv) > 1 and source.name not in sys.argv:
+        continue
+    print("===============================================================================")
+    print(source)
+#    try:
+    source.update()
+    #except:
+     #   print("UPDATE OF", source.name, "FAILED")
+#        continue

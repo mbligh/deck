@@ -1,0 +1,3 @@
+
+append ".json" onto a PID page to get metadata, eg:
+https://www.bbc.co.uk/programmes/m000gnlp.json

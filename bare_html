@@ -1,0 +1,42 @@
+#!/usr/bin/python3
+import os, sys, requests, time, subprocess
+import bs4
+BeautifulSoup = bs4.BeautifulSoup
+
+def scrub(string):
+    return str(string).encode('utf-8').decode('ascii','ignore')
+
+def getUrl(url):
+    agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Ubuntu Chromium/45.0.2454.101 Chrome/45.0.2454.101 Safari/537.36"
+    response = requests.get(url, headers={'User-agent': agent, 'Accept-Encoding':'utf-8'})
+    return(response.text)
+
+def curl(url):
+    return subprocess.check_output(["/usr/bin/curl", url])
+
+def getSoup(url):
+    for retries in range(5):
+        time.sleep(2)
+        soup = BeautifulSoup(curl(url), "html.parser")
+        if not soup is None:
+            return soup
+    return None
+
+def largest_article(soup):
+    articles = soup.findAll('article')
+    assert articles, "No article tags found"
+    return sorted(articles, key = lambda a : len(str(a)), reverse=True)[0]
+
+def no_script(soup):
+    for s in soup.select('script'):
+        s.extract()
+    return soup
+
+
+def main():
+    soup = getSoup(sys.argv[1])
+    no_script(soup)
+    print(scrub(soup))
+
+
+main()

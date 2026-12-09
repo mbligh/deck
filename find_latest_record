@@ -1,0 +1,6 @@
+#!/usr/bin/python3
+import os, sys, json, cgi, pytz, urllib
+import deck
+
+source = deck.source_lookup[sys.argv[1]]
+print(source.find_latest_record())
