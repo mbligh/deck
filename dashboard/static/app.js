@@ -1,0 +1,170 @@
+"use strict";
+const deck = document.querySelector("#deck");
+const sources = document.querySelector("#sources");
+const articles = document.querySelector("#articles");
+const reader = document.querySelector("#reader");
+function element(tag, text, cls) {
+    const el = document.createElement(tag);
+    if (text != null) el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+}
+function message(where, text) { where.replaceChildren(element("div", text, "message")); }
+async function api(path) {
+    const res = await fetch(path);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res.json();
+}
+function dateLabel(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    return Number.isNaN(date.valueOf()) ? "" : date.toLocaleString([], {
+        month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit"});
+}
+function metadata(a) { return [a.sources.join(", "), dateLabel(a.date)].filter(Boolean).join(" · "); }
+let filter = [], offset = 0, listVersion = 0, detailVersion = 0;
+let selectedSource, selectedItem;
+function sourceButton(label, count, names) {
+    const b = element("button", null, "source");
+    b.append(element("span", label, "source-label"), element("span", count, "count"));
+    b.onclick = () => {
+        selectedSource?.classList.remove("selected");
+        selectedSource = b;
+        b.classList.add("selected");
+        filter = names;
+        loadList();
+    };
+    return b;
+}
+async function loadSources() {
+    try {
+        const data = await api("/api/sources");
+        const all = sourceButton("All articles", data.total, []);
+        sources.replaceChildren(all);
+        for (const group of data.groups) {
+            const folder = element("details");
+            folder.open = true;
+            folder.append(element("summary", group.name));
+            folder.append(sourceButton("All " + group.name.toLowerCase(), "", group.sources.map(s => s.name)));
+            for (const s of group.sources) folder.append(sourceButton(s.name, s.count, [s.name]));
+            sources.append(folder);
+        }
+        all.click();
+    } catch (err) {
+        message(sources, "Cannot load sources: " + err.message);
+        loadList();
+    }
+}
+async function loadList(append = false) {
+    if (!append) {
+        listVersion++;
+        detailVersion++;
+        offset = 0;
+        selectedItem = null;
+        message(articles, "Loading articles…");
+        message(reader, "Select an article.");
+        articles.scrollTop = 0;
+    }
+    const version = listVersion;
+    const query = new URLSearchParams({offset: String(offset)});
+    for (const name of filter) query.append("source", name);
+    try {
+        const data = await api("/api/articles?" + query);
+        if (version !== listVersion) return;
+        if (!append) articles.replaceChildren();
+        if (!data.articles.length && !append) return message(articles, "No articles.");
+        let first;
+        for (const a of data.articles) {
+            const b = element("button", null, "item");
+            b.append(element("span", a.title, "item-title"), element("span", metadata(a), "meta"));
+            b.onclick = () => {
+                selectedItem?.classList.remove("selected");
+                selectedItem = b;
+                b.classList.add("selected");
+                loadDetail(a.id);
+            };
+            articles.append(b);
+            first ||= b;
+        }
+        offset += data.articles.length;
+        if (data.more) {
+            const more = element("button", "Load more", "more");
+            more.onclick = () => { more.remove(); loadList(true); };
+            articles.append(more);
+        }
+        if (!append && first) first.click();
+    } catch (err) {
+        if (version !== listVersion) return;
+        if (!append) message(articles, "Cannot load articles: " + err.message);
+        else {
+            const retry = element("button", "Load failed — retry", "more");
+            retry.onclick = () => { retry.remove(); loadList(true); };
+            articles.append(retry);
+        }
+    }
+}
+async function loadDetail(id) {
+    const version = ++detailVersion;
+    message(reader, "Loading article…");
+    reader.scrollTop = 0;
+    try {
+        const a = await api("/api/articles/" + encodeURIComponent(id));
+        if (version !== detailVersion) return;
+        const page = element("article", null, "reader-inner");
+        page.append(element("h1", a.title));
+        const meta = element("div", metadata(a), "meta");
+        if (a.url) {
+            const link = element("a", "Open original ↗");
+            link.href = a.url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            meta.append(document.createTextNode(" · "), link);
+        }
+        page.append(meta);
+        const content = element("div", null, "content");
+        if (a.html) content.innerHTML = a.html; // Server reconstructs allowlisted HTML.
+        else {
+            if (a.summary) content.append(element("p", a.summary));
+            content.append(element("div", "Full article unavailable (" + a.parse_status + ").", "message"));
+        }
+        page.append(content);
+        reader.replaceChildren(page);
+    } catch (err) {
+        if (version === detailVersion) message(reader, "Cannot load article: " + err.message);
+    }
+}
+function resize(pane, width) {
+    const left = sources.getBoundingClientRect().width;
+    const mid = articles.getBoundingClientRect().width;
+    const minimum = pane === "sources" ? 110 : 160;
+    const other = pane === "sources" ? mid : left;
+    const maximum = Math.max(minimum, deck.clientWidth - other - 250);
+    deck.style.setProperty(pane === "sources" ? "--left" : "--middle",
+        Math.round(Math.min(maximum, Math.max(minimum, width))) + "px");
+}
+for (const splitter of document.querySelectorAll(".split")) {
+    const pane = splitter.dataset.pane;
+    const target = document.getElementById(pane);
+    let startX, startWidth;
+    splitter.addEventListener("pointerdown", e => {
+        if (e.button !== 0) return;
+        startX = e.clientX;
+        startWidth = target.getBoundingClientRect().width;
+        splitter.setPointerCapture(e.pointerId);
+        splitter.classList.add("dragging");
+        document.body.classList.add("dragging");
+    });
+    splitter.addEventListener("pointermove", e => {
+        if (splitter.hasPointerCapture(e.pointerId)) resize(pane, startWidth + e.clientX - startX);
+    });
+    splitter.addEventListener("lostpointercapture", () => {
+        splitter.classList.remove("dragging");
+        document.body.classList.remove("dragging");
+    });
+    splitter.addEventListener("keydown", e => {
+        if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+        e.preventDefault();
+        resize(pane, target.getBoundingClientRect().width + (e.key === "ArrowLeft" ? -16 : 16));
+    });
+}
+loadSources();

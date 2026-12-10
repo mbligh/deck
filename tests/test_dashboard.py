@@ -1,0 +1,72 @@
+import json
+import threading
+import unittest
+from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
+from urllib.request import urlopen
+from urllib.error import HTTPError
+
+import mongomock
+from dashboard.server import DashboardData, make_handler, sanitize, safe_url
+
+
+class DashboardTest(unittest.TestCase):
+    def setUp(self):
+        self.db = mongomock.MongoClient().deck
+        self.id = self.db.articles.insert_one({
+            "title": "Example &amp; news", "sources": ["BBC", "Slashdot"],
+            "url": "https://example.org/news/a", "summary": "<p>Summary</p>",
+            "time": datetime.now(timezone.utc), "raw_html": b"private",
+            "cooked": '<p>Hello <a href="/b">world</a></p><script>bad()</script>'
+        }).inserted_id
+        self.data = DashboardData(self.db)
+
+    def test_sources_and_list(self):
+        self.assertEqual(self.data.sources()["total"], 1)
+        self.assertEqual(len(self.data.list(["BBC", "Slashdot"], 0)["articles"]), 1)
+        self.assertEqual(self.data.list(["Bloomberg"], 0)["articles"], [])
+        row = self.data.list([], 0)["articles"][0]
+        self.assertEqual(row["title"], "Example & news")
+        self.assertNotIn("raw_html", row)
+        self.assertNotIn("cooked", row)
+
+    def test_detail_and_legacy(self):
+        row = self.data.detail(str(self.id))
+        self.assertIn('href="https://example.org/b"', row["html"])
+        self.assertNotIn("script", row["html"])
+        self.assertNotIn("raw_html", row)
+        self.db.articles.update_one({}, {"$unset": {"cooked": ""}, "$set": {"parse.html": "<p>Legacy</p>"}})
+        self.assertEqual(self.data.detail(str(self.id))["html"], "<p>Legacy</p>")
+        self.db.articles.update_one({}, {"$unset": {"parse": ""}})
+        self.assertEqual(self.data.detail(str(self.id))["html"], "")
+        self.assertEqual(self.data.detail("bad"), None)
+
+    def test_sanitizer(self):
+        result = sanitize('<svg><script>x</script></svg><p style="color:red" onclick="x()">Text &amp; more</p>'
+                          '<a href="javascript:alert(1)">bad</a><img src="data:x" onerror="x()">'
+                          '<img src="/photo.jpg"><iframe src="/evil"></iframe>', "https://example.org")
+        self.assertIn("<p>Text &amp; more</p>", result)
+        self.assertIn('src="https://example.org/photo.jpg"', result)
+        for bad in ("svg", "script", "onclick", "style=", "javascript:", "data:", "onerror", "iframe"):
+            self.assertNotIn(bad, result)
+        self.assertEqual(safe_url("https://user:pass@example.org"), "")
+
+    def test_http(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.data)) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                with urlopen(base + "/") as response:
+                    self.assertIn(b'id="deck"', response.read())
+                    self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
+                with urlopen(base + "/api/articles?source=BBC") as response:
+                    self.assertEqual(len(json.load(response)["articles"]), 1)
+                with urlopen(base + "/api/articles/" + str(self.id)) as response:
+                    self.assertIn("Hello", json.load(response)["html"])
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(base + "/api/articles?offset=-1")
+                self.assertEqual(error.exception.code, 400)
+            finally:
+                server.shutdown()
+                thread.join()

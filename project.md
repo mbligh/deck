@@ -44,7 +44,7 @@ Successful downloads are saved before parsing; interrupted pending parsing is
 recovered on the next downloader run. Trafilatura extracts article HTML into the top-level `cooked` field, preserving
 formatting, links, images and tables where possible. Failed extraction omits
 `cooked`. The original `raw_html` BSON binary is unchanged. Both raw and cooked
-HTML are untrusted and must be sanitized before rendering in a future frontend.
+HTML are untrusted; the dashboard sanitizes extracted HTML before rendering.
 
 ## Setup and commands
 
@@ -88,7 +88,7 @@ Tests use an in-memory MongoDB substitute and mocked HTTP.
 
 Rework LiveAuctioneers discovery beyond the historical single catalog.
 Generic CSS indexers, richer article parsing, images and forum thread/post
-synchronization, reader API and replacement frontend.
+synchronization, reader enhancements.
 
 ## Article cleanup
 
@@ -107,3 +107,22 @@ BloombergDownloader overrides fetch to use standard curl from PATH. Curl configu
 Existing successfully parsed records are unchanged until explicitly requeued for parsing; no automatic bulk migration is performed. New parses replace legacy parse.text/parse.html with cooked HTML.
 
 The top-level `markdown` field is generated from the Trafilatura-extracted `cooked` HTML using markdownify, avoiding a second extraction pass. Both derived fields are omitted on failure; their combined UTF-8 size is limited to 4 MiB. Existing records are not automatically reprocessed.
+
+## Reader prototype
+
+Run `./deck_dashboard` (default http://127.0.0.1:8788/) or
+`./deck_dashboard --bind 0.0.0.0 --port 8788` on a trusted private LAN.
+There is no authentication or TLS; do not expose the service publicly.
+It follows PVR's native ThreadingHTTPServer model and uses the existing
+`deck.get_database()` connection. No additional dependencies, npm or build step.
+
+The compact dark full-viewport reader has independently scrolling source tree,
+article list and article panes, with pointer and keyboard adjustable dividers.
+The News, Technology and Other folders are presentation-only mappings in
+dashboard/server.py; no schema changes. All sources and individual folders can
+be selected. Article lists page in batches of 100, newest publication first
+(with insertion time and ID as tie-breakers). The reader displays sanitized
+cooked HTML, safely supports historical parse.html, or shows the RSS summary
+and an unavailable notice. Raw HTML is never returned. Remote HTTP(S) images
+load directly in the browser without a referrer; publishers can still see
+the browser IP. All state is transient; no read/unread, saved state or writes.
