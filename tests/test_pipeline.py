@@ -75,6 +75,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(row["download"]["status"], "succeeded")
         self.assertEqual(row["parse"]["status"], "failed")
         self.assertNotIn("cooked", row)
+        self.assertNotIn("markdown", row)
         self.assertEqual(row["raw_html"], raw)
 
     def test_retry_after(self):
@@ -147,7 +148,7 @@ class QueueTests(unittest.TestCase):
             fetch.assert_called_once_with("https://www.bloomberg.com/news/a", 123)
 
     def test_extraction_failure_omits_cooked(self):
-        self.db.articles.update_one({}, {"$set": {"download.status": "succeeded", "raw_html": b"<html></html>", "cooked": "stale"}})
+        self.db.articles.update_one({}, {"$set": {"download.status": "succeeded", "raw_html": b"<html></html>", "cooked": "stale", "markdown": "stale"}})
         with patch.object(p.trafilatura, "extract", return_value=None):
             p.parse_pending(self.db)
         row = self.db.articles.find_one()
@@ -158,5 +159,14 @@ class QueueTests(unittest.TestCase):
         with patch.object(p.trafilatura, "extract", return_value="<p>Extracted article</p>") as extract:
             result = p.parse_html(b"<html><nav>Menu</nav><article>Article</article></html>")
         self.assertEqual(result["cooked"], "<p>Extracted article</p>")
+        self.assertEqual(result["markdown"], "Extracted article")
         self.assertNotIn("Menu", extract.call_args.args[0])
         self.assertEqual(extract.call_args.kwargs["output_format"], "html")
+
+    def test_markdown_formatting(self):
+        with patch.object(p.trafilatura, "extract", return_value='<h2>Heading</h2><p><strong>Bold</strong> <a href="https://example.com">Link</a></p>') as extract:
+            result = p.parse_html(b"<article>Example</article>")
+        self.assertIn("## Heading", result["markdown"])
+        self.assertIn("**Bold**", result["markdown"])
+        self.assertIn("[Link](https://example.com)", result["markdown"])
+        extract.assert_called_once()

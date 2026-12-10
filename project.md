@@ -14,7 +14,7 @@ a separate reader. Python 3.13; legacy frontend/CGI is out of scope.
 
 | Collection | Fields |
 | --- | --- |
-| articles | Unique normalized `url`, `sources` array, title, summary, time, inserted, last_seen, source_metadata, download, raw_html, cooked, parse |
+| articles | Unique normalized `url`, `sources` array, title, summary, time, inserted, last_seen, source_metadata, download, raw_html, cooked, markdown, parse |
 | sites | Unique `_id` (hostname or configured group), next_allowed, lease_until, token |
 
 Normalization resolves relative URLs, lowercases host/scheme, strips fragments,
@@ -105,3 +105,5 @@ Bloomberg discovery uses the business news RSS feed at https://www.bloomberg.com
 BloombergDownloader overrides fetch to use standard curl from PATH. Curl configuration files are disabled, redirects are handled by the shared queue, and HTTP status, MIME, Retry-After, deadline and size checks are retained. Other hosts use requests. Install curl using the system package manager.
 
 Existing successfully parsed records are unchanged until explicitly requeued for parsing; no automatic bulk migration is performed. New parses replace legacy parse.text/parse.html with cooked HTML.
+
+The top-level `markdown` field is generated from the Trafilatura-extracted `cooked` HTML using markdownify, avoiding a second extraction pass. Both derived fields are omitted on failure; their combined UTF-8 size is limited to 4 MiB. Existing records are not automatically reprocessed.

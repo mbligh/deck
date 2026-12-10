@@ -14,6 +14,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 import requests
 import trafilatura
+from markdownify import markdownify
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 LEASE = timedelta(minutes=5)
@@ -306,9 +307,12 @@ def parse_html(raw):
         include_comments=False)
     if not cooked or not BeautifulSoup(cooked, "html.parser").get_text(strip=True):
         raise ValueError("No article extracted")
-    if len(cooked.encode("utf-8")) > MAX_BYTES:
+    markdown = markdownify(cooked, heading_style="ATX").strip()
+    if not markdown:
+        raise ValueError("No Markdown extracted")
+    if len(cooked.encode("utf-8")) + len(markdown.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Extracted article exceeds size limit")
-    return {"parse.status": "succeeded", "cooked": cooked}
+    return {"parse.status": "succeeded", "cooked": cooked, "markdown": markdown}
 
 
 
@@ -386,6 +390,7 @@ def parse_pending(db, query=None):
         unset = {"parse.text": "", "parse.html": "", "parse.error": ""}
         if "cooked" not in fields:
             unset["cooked"] = ""
+            unset["markdown"] = ""
             unset.pop("parse.error", None)
         db.articles.update_one({"_id": article["_id"], "parse.status": "pending"}, {"$set": fields, "$unset": unset})
 
