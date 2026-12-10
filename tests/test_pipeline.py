@@ -54,7 +54,7 @@ class QueueTests(unittest.TestCase):
         row = self.db.articles.find_one()
         self.assertEqual(row["raw_html"], raw)
         self.assertEqual(row["download"]["status"], "succeeded")
-        self.assertEqual(row["parse"]["text"], "Hello world")
+        self.assertIn("Hello world", row["cooked"])
         p.index_entries(self.source, self.db)
         other = deck.Source("Other", "https://example.com")
         other.entries = [deck.Entry(other, "2", "Title", link="https://example.com/a#b")]
@@ -74,6 +74,7 @@ class QueueTests(unittest.TestCase):
         row = self.db.articles.find_one()
         self.assertEqual(row["download"]["status"], "succeeded")
         self.assertEqual(row["parse"]["status"], "failed")
+        self.assertNotIn("cooked", row)
         self.assertEqual(row["raw_html"], raw)
 
     def test_retry_after(self):
@@ -111,7 +112,8 @@ class QueueTests(unittest.TestCase):
 
     def test_clean_paragraphs(self):
         result = p.parse_html(b"<article><button>Share</button><p>Save</p><p>Real <a>article</a> text.</p></article>")
-        self.assertEqual(result["parse.text"], "Real article text.")
+        self.assertIn("Real", result["cooked"])
+        self.assertNotIn("<button", result["cooked"])
 
     def test_request_count_and_terminal_state(self):
         with patch.object(p, "fetch", return_value=(b"<article><p>OK</p></article>", None, "text/html")):
@@ -143,3 +145,18 @@ class QueueTests(unittest.TestCase):
             result = p.BloombergDownloader().fetch("https://www.bloomberg.com/news/a", Mock(), 123)
             self.assertEqual(result, (b"html", None, "text/html"))
             fetch.assert_called_once_with("https://www.bloomberg.com/news/a", 123)
+
+    def test_extraction_failure_omits_cooked(self):
+        self.db.articles.update_one({}, {"$set": {"download.status": "succeeded", "raw_html": b"<html></html>", "cooked": "stale"}})
+        with patch.object(p.trafilatura, "extract", return_value=None):
+            p.parse_pending(self.db)
+        row = self.db.articles.find_one()
+        self.assertEqual(row["parse"]["status"], "failed")
+        self.assertNotIn("cooked", row)
+
+    def test_trafilatura_output(self):
+        with patch.object(p.trafilatura, "extract", return_value="<p>Extracted article</p>") as extract:
+            result = p.parse_html(b"<html><nav>Menu</nav><article>Article</article></html>")
+        self.assertEqual(result["cooked"], "<p>Extracted article</p>")
+        self.assertNotIn("Menu", extract.call_args.args[0])
+        self.assertEqual(extract.call_args.kwargs["output_format"], "html")

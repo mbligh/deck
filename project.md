@@ -14,7 +14,7 @@ a separate reader. Python 3.13; legacy frontend/CGI is out of scope.
 
 | Collection | Fields |
 | --- | --- |
-| articles | Unique normalized `url`, `sources` array, title, summary, time, inserted, last_seen, source_metadata, download, raw_html, parse |
+| articles | Unique normalized `url`, `sources` array, title, summary, time, inserted, last_seen, source_metadata, download, raw_html, cooked, parse |
 | sites | Unique `_id` (hostname or configured group), next_allowed, lease_until, token |
 
 Normalization resolves relative URLs, lowercases host/scheme, strips fragments,
@@ -41,10 +41,10 @@ cross-process concurrency cap is imposed.
 Raw HTML is stored as BSON binary (up to 4 MiB), with final URL and MIME type.
 Parsing is independent: pending, succeeded, failed, or skipped for known media.
 Successful downloads are saved before parsing; interrupted pending parsing is
-recovered on the next downloader run. Basic BeautifulSoup extraction prefers
-article/main/body, removes boilerplate and outputs text and escaped paragraph
-HTML; it is not a full reader-mode implementation. Raw HTML is untrusted and
-must not be directly rendered by the future frontend.
+recovered on the next downloader run. Trafilatura extracts article HTML into the top-level `cooked` field, preserving
+formatting, links, images and tables where possible. Failed extraction omits
+`cooked`. The original `raw_html` BSON binary is unchanged. Both raw and cooked
+HTML are untrusted and must be sanitized before rendering in a future frontend.
 
 ## Setup and commands
 
@@ -100,6 +100,8 @@ Bloomberg discovery uses the business news RSS feed at https://www.bloomberg.com
 
 ## Downloader adapters
 
-`pipeline.py` defines Downloader, BBCDownloader and BloombergDownloader. Hostname dispatch selects an adapter for indexing acceptance, each HTTP redirect hop and parsing (using the final URL). Base fetch uses requests and returns raw bytes, redirect URL and MIME type. Base parsing uses BeautifulSoup. BBC and Bloomberg override URL acceptance; Bloomberg audio/video pages are skipped without network requests. Queue state, leases, retry and throttling remain shared. Existing terminal records are not rewritten.
+`pipeline.py` defines Downloader, BBCDownloader and BloombergDownloader. Hostname dispatch selects an adapter for indexing acceptance, each HTTP redirect hop and parsing (using the final URL). Base fetch uses requests and returns raw bytes, redirect URL and MIME type. Base parsing uses Trafilatura with BeautifulSoup preprocessing. BBC and Bloomberg override URL acceptance; Bloomberg audio/video pages are skipped without network requests. Queue state, leases, retry and throttling remain shared. Existing terminal records are not rewritten.
 
 BloombergDownloader overrides fetch to use standard curl from PATH. Curl configuration files are disabled, redirects are handled by the shared queue, and HTTP status, MIME, Retry-After, deadline and size checks are retained. Other hosts use requests. Install curl using the system package manager.
+
+Existing successfully parsed records are unchanged until explicitly requeued for parsing; no automatic bulk migration is performed. New parses replace legacy parse.text/parse.html with cooked HTML.

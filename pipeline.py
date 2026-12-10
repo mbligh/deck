@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 import requests
+import trafilatura
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 LEASE = timedelta(minutes=5)
@@ -295,27 +296,20 @@ def fetch_curl(url, deadline):
 
 
 def parse_html(raw):
+    # Remove common interactive elements before article extraction.
     soup = BeautifulSoup(raw, "html.parser")
-    for node in soup.select("script, style, noscript, nav, header, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], [data-testid*=share], [data-testid*=bookmark], [data-testid*=subscribe]"):
+    for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true]"):
         node.decompose()
-    body = soup.select_one("article") or soup.select_one("main") or soup.body
-    if body is None:
-        raise ValueError("No article body")
-    # Keep prose paragraphs intact, including inline links and emphasis.
-    blocks = body.find_all(["p", "h1", "h2", "h3", "h4", "li", "figcaption", "blockquote"])
-    noise = {"share", "save", "subscribe", "bookmark", "add as preferred on google", "play"}
-    lines = [node.get_text(" ", strip=True) for node in blocks if not node.find(["p", "li", "blockquote"])]
-    if not lines:
-        lines = body.get_text("\n", strip=True).splitlines()
-    text = "\n".join(line for line in lines if line and line.casefold() not in noise)
-    if not text:
-        raise ValueError("Empty article body")
-    # Parsed HTML is intentionally text-only safe markup.
-    import html
-    parsed = "<p>" + "</p><p>".join(html.escape(line) for line in text.splitlines()) + "</p>"
-    if len(parsed.encode()) + len(text.encode()) > MAX_BYTES:
-        raise ValueError("Parsed content exceeds size limit")
-    return {"parse.status": "succeeded", "parse.text": text, "parse.html": parsed}
+    cooked = trafilatura.extract(
+        str(soup), output_format="html", include_formatting=True,
+        include_links=True, include_images=True, include_tables=True,
+        include_comments=False)
+    if not cooked or not BeautifulSoup(cooked, "html.parser").get_text(strip=True):
+        raise ValueError("No article extracted")
+    if len(cooked.encode("utf-8")) > MAX_BYTES:
+        raise ValueError("Extracted article exceeds size limit")
+    return {"parse.status": "succeeded", "cooked": cooked}
+
 
 
 def download_one(db, candidate, policy, session):
@@ -389,7 +383,11 @@ def parse_pending(db, query=None):
         except Exception as exc:
             fields = {"parse.status": "failed", "parse.error": type(exc).__name__}
         fields["parse.completed"] = now()
-        db.articles.update_one({"_id": article["_id"], "parse.status": "pending"}, {"$set": fields})
+        unset = {"parse.text": "", "parse.html": "", "parse.error": ""}
+        if "cooked" not in fields:
+            unset["cooked"] = ""
+            unset.pop("parse.error", None)
+        db.articles.update_one({"_id": article["_id"], "parse.status": "pending"}, {"$set": fields, "$unset": unset})
 
 
 def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
