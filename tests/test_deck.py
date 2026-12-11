@@ -21,12 +21,29 @@ class BackendTests(unittest.TestCase):
     def test_all_sources(self):
         sources = deck.load_sources()
         self.assertEqual(len(sources), 9)
-        self.assertEqual(len(deck.source_lookup["BBC"].urls), 6)
-        self.assertEqual(deck.source_lookup["Bloomberg"].urls, ["https://www.bloomberg.com/feeds/business/news.rss"])
-        self.assertNotIn("Rugby", deck.source_lookup)
-        self.assertFalse(any(name.startswith("iplayer ") for name in deck.source_lookup))
-        self.assertIn("Car Talk", deck.source_lookup)
-        self.assertIn("LiveAuctioneers", deck.source_lookup)
+        source_lookup = {source.name: source for source in sources}
+        self.assertEqual(len(source_lookup["BBC"].urls), 6)
+        self.assertEqual(source_lookup["Bloomberg"].urls, ["https://www.bloomberg.com/feeds/business/news.rss"])
+        self.assertNotIn("Rugby", source_lookup)
+        self.assertFalse(any(name.startswith("iplayer ") for name in source_lookup))
+        self.assertIn("Car Talk", source_lookup)
+        self.assertIn("LiveAuctioneers", source_lookup)
+
+    def test_atlas_subscriptions_are_authoritative(self):
+        self.assertEqual(deck.configured_sources(self.db), [])
+        self.db.subscriptions.insert_one({
+            "_id": "Dynamic feed", "format": "RSS",
+            "urls": ["https://example.com/rss"], "section": "Custom",
+            "time_enabled": False,
+        })
+        sources = deck.configured_sources(self.db)
+        self.assertEqual([source.name for source in sources], ["Dynamic feed"])
+        self.assertIsInstance(sources[0], deck.SourceRSS)
+        self.assertEqual(sources[0].urls, ["https://example.com/rss"])
+        self.assertEqual(sources[0].section, "Custom")
+        self.assertFalse(sources[0].time_enabled)
+        self.db.subscriptions.delete_one({"_id": "Dynamic feed"})
+        self.assertEqual(deck.configured_sources(self.db), [])
 
     def test_atomic_upsert(self):
         source = deck.Source("Example", "https://example.com")
