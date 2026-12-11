@@ -187,3 +187,5 @@ The + control accepts a direct RSS/Atom URL, website URL or publication name. Di
 
 
 Article preprocessing resolves HTML URL attributes (including image srcset candidates) against the final downloaded article URL or the document’s HTTP(S) base URL, preserving query strings and fragments. Unambiguous two-row single-image caption layout tables become semantic figures before extraction; data tables are left intact. The same pipeline runs during download and reparse.
+
+Legacy article markup that separates prose with consecutive BR elements is normalized into paragraphs in inline-only flow containers, including old FONT wrappers. Single line breaks, image-only runs, inline links and formatting are retained; existing paragraphs and structured/block content are left untouched.

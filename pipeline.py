@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import sys
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag, NavigableString
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 import requests
@@ -443,6 +443,68 @@ def normalize_paragraphs(soup):
         node.append(paragraph)
 
 
+def normalize_break_paragraphs(soup):
+    """Turn legacy double-BR paragraph separators into semantic paragraphs."""
+    containers = {"body", "main", "article", "section", "div", "td", "blockquote", "font", "center"}
+    phrasing = INLINE_TAGS | {"font"}
+    for node in soup.find_all(list(containers)):
+        # Never introduce block paragraphs inside inline formatting or existing
+        # paragraphs, and do not touch containers with structural descendants.
+        if node.find_parent(["p", "pre", "code", "a", "span", "label", "h1", "h2", "h3", "h4", "h5", "h6"]):
+            continue
+        if node.name == "font" and (not isinstance(node.parent, Tag) or node.parent.name not in containers - {"font"}):
+            continue
+        if any(child.name not in phrasing for child in node.find_all(True)):
+            continue
+        children = list(node.contents)
+        groups, group = [], []
+        i = 0
+        while i < len(children):
+            child = children[i]
+            if isinstance(child, Tag) and child.name == "br":
+                j = i + 1
+                while j < len(children) and isinstance(children[j], NavigableString) and not children[j].strip():
+                    j += 1
+                if j < len(children) and isinstance(children[j], Tag) and children[j].name == "br":
+                    groups.append(group)
+                    group = []
+                    i = j + 1
+                    # Consume additional adjacent breaks, but preserve the
+                    # whitespace before the next real content node.
+                    while i < len(children):
+                        j = i
+                        while j < len(children) and isinstance(children[j], NavigableString) and not children[j].strip():
+                            j += 1
+                        if j >= len(children) or not isinstance(children[j], Tag) or children[j].name != "br":
+                            break
+                        i = j + 1
+                    continue
+            group.append(child)
+            i += 1
+        groups.append(group)
+
+        def has_text(group):
+            return any((child.get_text(strip=True) if isinstance(child, Tag) else str(child).strip())
+                       for child in group)
+
+        # At least two prose runs distinguish paragraph separators from
+        # decorative leading or trailing breaks.
+        if sum(has_text(group) for group in groups) < 2:
+            continue
+        for child in children:
+            child.extract()
+        if node.name == "font":
+            node.name = "div"
+        for group in groups:
+            if not has_text(group) and not any(isinstance(child, Tag) and
+                    (child.name == "img" or child.find("img")) for child in group):
+                continue
+            paragraph = soup.new_tag("p")
+            for child in group:
+                paragraph.append(child)
+            node.append(paragraph)
+
+
 def absolute_reference(value, base_url):
     """Resolve references without stripping queries, fragments or CDN signatures."""
     if not isinstance(value, str) or not value.strip():
@@ -556,6 +618,7 @@ def parse_html(raw, *, fallback_selector=None, base_url=None):
         node.decompose()
     absolutize_references(soup, base_url)
     normalize_image_tables(soup)
+    normalize_break_paragraphs(soup)
     normalize_paragraphs(soup)
     candidate = primary_article(soup)
     def extract(node):

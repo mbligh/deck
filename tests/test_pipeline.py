@@ -224,6 +224,54 @@ class QueueTests(unittest.TestCase):
         p.normalize_image_tables(soup)
         self.assertEqual(str(soup), before)
 
+    def test_double_break_paragraphs(self):
+        from bs4 import BeautifulSoup
+        raw = """<table><tr><td><font size="2">Before <a href="detail.html">linked words</a>
+        and the rest of the sentence.<br>Still the same paragraph.<br> 
+<br><br>
+        Second <em>formatted</em> paragraph.<br><br><img src="photo.jpg"><br><br>
+        Last paragraph.</font></td></tr></table>"""
+        soup = BeautifulSoup(raw, "html.parser")
+        p.normalize_break_paragraphs(soup)
+        paragraphs = soup.td.find_all("p", recursive=False)
+        if not paragraphs:
+            paragraphs = soup.td.div.find_all("p", recursive=False)
+        self.assertEqual(len(paragraphs), 4)
+        self.assertEqual(paragraphs[0].a.text, "linked words")
+        self.assertIn("and the rest of the sentence.", paragraphs[0].get_text())
+        self.assertEqual(len(paragraphs[0].find_all("br")), 1)
+        self.assertEqual(paragraphs[1].em.text, "formatted")
+        self.assertEqual(paragraphs[2].img["src"], "photo.jpg")
+        before = str(soup)
+        p.normalize_break_paragraphs(soup)
+        self.assertEqual(str(soup), before)
+
+    def test_double_breaks_preserve_structured_markup(self):
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup("""<article><p>First<br><br>Second</p>
+            <div><p>Existing</p><br><br>Text</div>
+            <pre>One<br><br>Two</pre><p><font>One<br><br>Two</font></p>
+            <div>One<br>Two</div><div><br><br>Only one paragraph<br><br></div></article>""", "html.parser")
+        before = str(soup)
+        p.normalize_break_paragraphs(soup)
+        self.assertEqual(str(soup), before)
+
+    def test_legacy_inline_link_extraction(self):
+        from bs4 import BeautifulSoup
+        raw = """<html><body><table><tr><td><font size="2">
+            This article introduces a topic and explains why it is important to readers.<br><br>
+            The author discusses the <a href="detail.html">original research</a>
+            and explains the remaining details of the argument. The results deserve further discussion.<br><br>
+            The final paragraph describes further implications and summarizes the preceding ideas.
+            </font></td></tr></table></body></html>"""
+        result = p.parse_html(raw, base_url="https://example.com/news/item")
+        soup = BeautifulSoup(result["cooked"], "html.parser")
+        link = soup.find("a", href="https://example.com/news/detail.html")
+        self.assertIsNotNone(link)
+        self.assertIn("remaining details", link.find_parent("p").get_text())
+        self.assertIn("remaining details", result["markdown"])
+        self.assertIn("[original research](https://example.com/news/detail.html)", result["markdown"])
+
     def test_generic_paragraph_normalization(self):
         from bs4 import BeautifulSoup
         soup = BeautifulSoup('<div class="p other" id="keep">One <a href="/a">link</a> here.</div><div class="p"><span><ul><li>Block</li></ul></span></div><div class="p"><p>Existing</p></div><div class="paragraph">Ordinary</div>', "html.parser")
