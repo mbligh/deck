@@ -124,7 +124,42 @@ function addSourceControl() {
             }
         })();
     };
-    box.append(button);
+    const toolbar = element("div", null, "source-toolbar");
+    const menu = element("details", null, "opml-menu");
+    const toggle = element("summary", "☰");
+    toggle.title = "Subscription menu";
+    toggle.setAttribute("aria-label", "Subscription menu");
+    const options = element("div", null, "opml-options");
+    const importButton = element("button", "Import OPML…");
+    const exportLink = element("a", "Export OPML");
+    exportLink.href = "/api/opml";
+    exportLink.download = "deck.opml";
+    exportLink.onclick = () => { menu.open = false; };
+    const input = element("input");
+    input.type = "file";
+    input.accept = ".opml,.xml,text/xml,application/xml";
+    input.hidden = true;
+    importButton.onclick = () => { menu.open = false; input.click(); };
+    input.onchange = async () => {
+        const file = input.files[0];
+        input.value = "";
+        if (!file) return;
+        if (file.size > 1024 * 1024) return window.alert("OPML file is too large (maximum 1 MiB)");
+        try {
+            const response = await fetch("/api/opml", {method: "POST",
+                headers: {"Content-Type": "application/json"}, body: JSON.stringify({xml: await file.text()})});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "HTTP " + response.status);
+            await loadSources(null, true);
+            window.alert("Added " + result.added + " feeds; skipped " + result.duplicates +
+                " duplicates and " + result.invalid + " invalid URLs. New feeds will be indexed on the next scheduled run.");
+        } catch (err) { window.alert(err.message); }
+    };
+    options.append(importButton, exportLink);
+    menu.append(toggle, options);
+    toolbar.append(button, menu, input);
+    box.append(toolbar);
+    document.addEventListener("click", e => { if (!menu.contains(e.target)) menu.open = false; });
     return box;
 }
 async function loadSources(selectName = null, reload = false) {

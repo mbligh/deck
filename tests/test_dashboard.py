@@ -115,6 +115,12 @@ class DashboardTest(unittest.TestCase):
                 with urlopen(req) as response:
                     self.assertEqual(response.status, 200)
                 self.assertEqual(self.db.subscriptions.find_one({"_id": "BBC"})["section"], "Custom")
+                with urlopen(base + "/api/opml") as response:
+                    self.assertIn("attachment", response.headers["Content-Disposition"])
+                    self.assertIn(b"xmlUrl", response.read())
+                req = Request(base + "/api/opml", data=json.dumps({"xml": '<opml><body><outline text="Imported" xmlUrl="https://example.org/imported"/></body></opml>'}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
+                with urlopen(req) as response:
+                    self.assertEqual(json.load(response)["added"], 1)
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base + "/api/articles?offset=-1")
                 self.assertEqual(error.exception.code, 400)
@@ -134,6 +140,19 @@ class DashboardTest(unittest.TestCase):
             self.data.add_source("Other", "https://example.org/rss")
         with self.assertRaises(ValueError):
             self.data.add_source("Bad", "file:///etc/passwd")
+
+    def test_opml_import_export(self):
+        xml = '<opml version="2.0"><body><outline text="Tech"><outline text="Nested"><outline text="Example" xmlUrl="https://example.org/feed"/><outline text="Example" xmlUrl="https://example.org/feed2"/><outline text="Duplicate" xmlUrl="https://example.org/feed?utm_source=x"/><outline text="Bad" xmlUrl="file:///etc/passwd"/></outline></outline></body></opml>'
+        result = self.data.import_opml(xml)
+        self.assertEqual(result, {"added": 2, "duplicates": 1, "invalid": 1})
+        self.assertEqual(self.db.subscriptions.find_one({"_id": "Example"})["section"], "Tech / Nested")
+        self.assertIsNotNone(self.db.subscriptions.find_one({"_id": "Example (2)"}))
+        self.assertEqual(self.data.import_opml(xml)["added"], 0)
+        import xml.etree.ElementTree as ET
+        exported = ET.fromstring(self.data.export_opml())
+        self.assertIn("https://example.org/feed", [n.get("xmlUrl") for n in exported.iter("outline")])
+        with self.assertRaises(ValueError):
+            self.data.import_opml('<!DOCTYPE opml [<!ENTITY x "bad">]><opml><body/></opml>')
 
     def test_move_delete_subscription(self):
         self.data.change_source("BBC", "move", "New section")

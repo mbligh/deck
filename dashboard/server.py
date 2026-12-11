@@ -6,6 +6,7 @@ import json
 import sys
 import threading
 import re
+import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -127,6 +128,78 @@ class DashboardData:
                 raise ValueError("Source not found")
         return {"name": name}
 
+    def export_opml(self):
+        root = ET.Element("opml", version="2.0")
+        ET.SubElement(ET.SubElement(root, "head"), "title").text = "Deck subscriptions"
+        body = ET.SubElement(root, "body")
+        folders = {}
+        for source in deck.configured_sources(self.db):
+            if not isinstance(source, deck.SourceRSS):
+                continue
+            if source.section not in folders:
+                folders[source.section] = ET.SubElement(body, "outline", text=source.section, title=source.section)
+            for url in source.urls:
+                ET.SubElement(folders[source.section], "outline", text=source.name,
+                              title=source.name, type="rss", xmlUrl=url)
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    def import_opml(self, xml):
+        if not isinstance(xml, str) or not xml.strip() or re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", xml, re.I):
+            raise ValueError("Invalid OPML (DTD and entity declarations are not allowed)")
+        try:
+            root = ET.fromstring(xml)
+        except ET.ParseError as exc:
+            raise ValueError("Invalid OPML XML") from exc
+        def local(tag):
+            return tag.rsplit("}", 1)[-1]
+        body = next((node for node in root if local(node.tag) == "body"), None)
+        if local(root.tag) != "opml" or body is None:
+            raise ValueError("Expected an OPML document with a body")
+        added = duplicates = invalid = 0
+        with self.job_lock:
+            existing = deck.configured_sources(self.db)
+            names = {source.name.casefold() for source in existing}
+            urls = {pipeline.normalize_url(url) for source in existing for url in source.urls}
+            self.db.subscriptions.create_index("urls", unique=True)
+            # Iterative traversal avoids recursion limits on nested folders.
+            stack = [(node, "") for node in reversed(list(body))]
+            while stack:
+                node, section = stack.pop()
+                if local(node.tag) != "outline":
+                    continue
+                label = (node.get("title") or node.get("text") or "").strip()
+                raw_url = node.get("xmlUrl")
+                if raw_url is None:
+                    folder = re.sub(r"[\x00-\x1f]", " ", label).strip()
+                    section = (section + " / " + folder if section and folder else folder or section)[:100]
+                    stack.extend((child, section) for child in reversed(list(node)))
+                    continue
+                try:
+                    if len(raw_url) > 2048:
+                        raise ValueError("URL too long")
+                    url = pipeline.normalize_url(raw_url)
+                except ValueError:
+                    invalid += 1
+                    continue
+                if url in urls:
+                    duplicates += 1
+                    continue
+                base = re.sub(r'[/\."$\x00-\x1f]', " ", label or urlsplit(url).hostname).strip()[:90] or "RSS feed"
+                name, suffix = base, 2
+                while name.casefold() in names or name in ("sources", "users"):
+                    name = f"{base} ({suffix})"
+                    suffix += 1
+                try:
+                    self.db.subscriptions.insert_one({"_id": name, "format": "RSS", "urls": [url],
+                        "section": section or "Other sources", "time_enabled": True})
+                except DuplicateKeyError:
+                    duplicates += 1
+                    continue
+                names.add(name.casefold())
+                urls.add(url)
+                added += 1
+        return {"added": added, "duplicates": duplicates, "invalid": invalid}
+
     def add_source(self, name, url):
         if not isinstance(url, str) or len(url) > 2048 or not safe_url(url.strip()):
             raise ValueError("Enter a valid HTTP(S) RSS URL")
@@ -199,10 +272,12 @@ class DashboardData:
 
 def make_handler(data):
     class Handler(BaseHTTPRequestHandler):
-        def respond(self, status, body, mime="application/json"):
+        def respond(self, status, body, mime="application/json", filename=None):
             self.send_response(status)
             self.send_header("Content-Type", mime + "; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            if filename:
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
@@ -214,7 +289,7 @@ def make_handler(data):
             self.respond(status, json.dumps(value, ensure_ascii=False).encode())
 
         def do_POST(self):
-            if self.path not in ("/api/sources", "/api/source-action"):
+            if self.path not in ("/api/sources", "/api/source-action", "/api/opml"):
                 return self.json(404, {"error": "Not found"})
             # JSON-only same-origin requests; reject cross-site browser writes.
             if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
@@ -223,11 +298,13 @@ def make_handler(data):
                 return self.json(415, {"error": "JSON required"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 8192:
+                if not 0 < length <= (2 * 1024 * 1024 if self.path == "/api/opml" else 8192):
                     raise ValueError("Invalid request size")
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError("Invalid request")
+                if self.path == "/api/opml":
+                    return self.json(200, data.import_opml(body.get("xml")))
                 if self.path == "/api/source-action":
                     return self.json(200, data.change_source(body.get("name"), body.get("action"), body.get("section")))
                 return self.json(202, data.add_source(body.get("name", ""), body.get("url")))
@@ -242,6 +319,8 @@ def make_handler(data):
                 if url.path in ASSETS:
                     filename, mime = ASSETS[url.path]
                     return self.respond(200, (STATIC / filename).read_bytes(), mime)
+                if url.path == "/api/opml":
+                    return self.respond(200, data.export_opml(), "text/x-opml", filename="deck.opml")
                 if url.path == "/api/sources":
                     return self.json(200, data.sources())
                 if url.path == "/api/source-job":
