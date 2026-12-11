@@ -165,6 +165,7 @@ async function loadList(append = false) {
             articles.append(more);
         }
         if (!append && first) first.click();
+        return first;
     } catch (err) {
         if (version !== listVersion) return;
         if (!append) message(articles, "Cannot load articles: " + err.message);
@@ -205,6 +206,32 @@ async function loadDetail(id) {
         if (version === detailVersion) message(reader, "Cannot load article: " + err.message);
     }
 }
+// Navigate the current source/group from any pane, without scrolling the reader.
+document.addEventListener("keydown", async e => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
+        e.target.closest("input, textarea, select, [contenteditable=true]")) return;
+    e.preventDefault();
+    const items = Array.from(articles.querySelectorAll(".item"));
+    if (!items.length) return;
+    const index = items.indexOf(selectedItem);
+    const next = items[index < 0 ? 0 : index + (e.key === "ArrowDown" ? 1 : -1)];
+    const select = item => {
+        item.click();
+        item.scrollIntoView({block: "nearest", inline: "nearest"});
+    };
+    if (next) {
+        select(next);
+    } else if (e.key === "ArrowDown") {
+        const more = articles.querySelector(".more");
+        if (!more) return;
+        const version = listVersion;
+        const previous = selectedItem;
+        more.remove();
+        const first = await loadList(true);
+        if (first && version === listVersion && previous === selectedItem) select(first);
+    }
+});
 function resize(pane, width) {
     const left = sources.getBoundingClientRect().width;
     const mid = articles.getBoundingClientRect().width;
