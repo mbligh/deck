@@ -53,6 +53,21 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(self.data.detail(str(self.id))["html"], "")
         self.assertEqual(self.data.detail("bad"), None)
 
+    def test_trafilatura_graphics(self):
+        result = sanitize('<p>Before</p><graphic src="/photo.jpg" alt="A &amp; B" '
+                          'onerror="bad()" srcset="https://evil.example/x 2x"/>'
+                          '<graphic src="//cdn.example/second.png"/>'
+                          '<graphic src="javascript:bad()"/><graphic src="data:x"/>'
+                          '<graphic/><p>After</p>', "https://example.org/news/article")
+        self.assertIn('<img src="https://example.org/photo.jpg"', result)
+        self.assertIn('<img src="https://cdn.example/second.png"', result)
+        self.assertIn('alt="A &amp; B"', result)
+        self.assertIn('loading="lazy"', result)
+        self.assertIn('<p>After</p>', result)
+        self.assertEqual(result.count("<img "), 2)
+        for bad in ("graphic", "onerror", "srcset", "javascript:", "data:", "evil.example"):
+            self.assertNotIn(bad, result)
+
     def test_sanitizer(self):
         result = sanitize('<svg><script>x</script></svg><p style="color:red" onclick="x()">Text &amp; more</p>'
                           '<a href="javascript:alert(1)">bad</a><img src="data:x" onerror="x()">'

@@ -52,7 +52,8 @@ def sanitize(value, base):
             return html.escape(str(node))
         if not isinstance(node, Tag) or node.name in DROP:
             return ""
-        name = node.name
+        # Trafilatura may serialize extracted images as TEI-style graphic tags.
+        name = "img" if node.name == "graphic" else node.name
         if name not in TAGS:
             return "".join(map(emit, node.children))
         attrs = ""
