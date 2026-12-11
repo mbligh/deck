@@ -150,3 +150,5 @@ BBC `/news/videos/` pages are excluded during discovery and downloading. Existin
 Generic recommendation cleanup recognizes heading prefixes (including More from and Read more about), requiring trailing link/image evidence rather than plain factual lists. Explicit promotional/newsletter banner alt text identifies terminal promotional images, optionally followed by an explicit newsletter signup paragraph; ordinary images and mid-article material are retained.
 
 The generic trailing recommendation headings also include “You may also be interested in:”.
+
+BBC iPlayer URLs (`/iplayer` and `/iplayer/…`) are excluded by the BBC downloader adapter, including discovery, fetching and reparsing of existing records.

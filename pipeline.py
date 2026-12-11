@@ -69,7 +69,8 @@ class Downloader:
 
 class BBCDownloader(Downloader):
     def accept_url(self, url):
-        return not urlsplit(url).path.startswith(("/sounds/", "/audio/", "/programmes/", "/news/videos/"))
+        path = urlsplit(url).path
+        return path != "/iplayer" and not path.startswith(("/iplayer/", "/sounds/", "/audio/", "/programmes/", "/news/videos/"))
 
 
 class BloombergDownloader(Downloader):

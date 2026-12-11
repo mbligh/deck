@@ -215,3 +215,11 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(p.remove_related_sections(body), "<p>Main prose</p>")
         body += '<h2>Conclusion</h2><p>Substantive prose.</p>'
         self.assertEqual(p.remove_related_sections(body), body)
+
+    def test_bbc_iplayer_excluded(self):
+        for host in ("www.bbc.co.uk", "www.bbc.com"):
+            for path in ("/iplayer", "/iplayer/episode/m0035ckw/example"):
+                url = f"https://{host}{path}"
+                self.assertFalse(p.downloader_for(url).accept_url(url))
+                self.source.entries = [deck.Entry(self.source, "v", "Video", link=url)]
+                self.assertEqual(p.index_entries(self.source, self.db), 0)
