@@ -27,6 +27,7 @@ let selectedSource, selectedItem;
 function sourceButton(label, count, names) {
     const b = element("button", null, "source");
     b.append(element("span", label, "source-label"), element("span", count, "count"));
+    b.sourceNames = names;
     b.onclick = () => {
         selectedSource?.classList.remove("selected");
         selectedSource = b;
@@ -50,6 +51,7 @@ function addSourceControl() {
         if (name === null) return;
         adding = true;
         button.disabled = true;
+        box.querySelector(".meta")?.remove();
         const status = element("div", "Adding source…", "meta");
         box.append(status);
         (async () => {
@@ -61,15 +63,21 @@ function addSourceControl() {
                 const result = await response.json();
                 if (!response.ok) throw new Error(result.error || "HTTP " + response.status);
                 status.textContent = "Indexing " + result.name + "…";
+                await loadSources(result.name);
+                let indexed = false;
                 while (true) {
                     await new Promise(resolve => setTimeout(resolve, 1500));
                     const job = await api("/api/source-job?name=" + encodeURIComponent(result.name));
                     if (job.status === "indexing" || job.status === "downloading") {
                         status.textContent = job.status === "indexing" ? "Indexing…" : "Downloading (" + job.indexed + " indexed)…";
+                        if (job.status === "downloading" && !indexed) {
+                            indexed = true;
+                            await loadSources(null, filter.length === 1 && filter[0] === result.name);
+                        }
                         continue;
                     }
-                    adding = false;
-                    await loadSources(result.name);
+                    await loadSources(null, filter.length === 1 && filter[0] === result.name);
+                    status.textContent = job.status === "complete" ? "Import finished" : "";
                     if (job.status === "failed") window.alert(job.error);
                     else if (job.status === "unknown") window.alert("Source saved; import status unavailable.");
                     break;
@@ -85,28 +93,38 @@ function addSourceControl() {
     box.append(button);
     return box;
 }
-async function loadSources(selectName = null) {
+async function loadSources(selectName = null, reload = false) {
     try {
         const data = await api("/api/sources");
         const all = sourceButton("All articles", data.total, []);
-        sources.replaceChildren(addSourceControl(), all);
+        const control = sources.querySelector(".add-source") || addSourceControl();
+        const previous = [...filter];
+        sources.replaceChildren(control, all);
         let preferred = all;
         for (const group of data.groups) {
             const folder = element("details");
             folder.open = true;
             folder.append(element("summary", group.name));
-            folder.append(sourceButton("All " + group.name.toLowerCase(), "", group.sources.map(s => s.name)));
+            const groupButton = sourceButton("All " + group.name.toLowerCase(), "", group.sources.map(s => s.name));
+            folder.append(groupButton);
+            if (!selectName && JSON.stringify(groupButton.sourceNames) === JSON.stringify(previous)) preferred = groupButton;
             for (const s of group.sources) {
                 const b = sourceButton(s.name, s.count, [s.name]);
                 folder.append(b);
-                if (s.name === selectName) preferred = b;
+                if (s.name === selectName || (!selectName && previous.length === 1 && previous[0] === s.name)) preferred = b;
             }
             sources.append(folder);
         }
-        preferred.click();
+        if (selectName || reload || !selectedSource) preferred.click();
+        else {
+            selectedSource = preferred;
+            selectedSource.classList.add("selected");
+        }
     } catch (err) {
-        message(sources, "Cannot load sources: " + err.message);
-        loadList();
+        if (!sources.querySelector(".add-source")) {
+            message(sources, "Cannot load sources: " + err.message);
+            loadList();
+        } else { throw err; }
     }
 }
 async function loadList(append = false) {
