@@ -235,3 +235,10 @@ that figure within the primary article; a reusable post-extraction helper
 restores a unique single photograph and its unambiguous caption/credit when
 missing. Existing images, ambiguous figures and unrelated page media are not
 duplicated or imported.
+
+Numbered XKCD comic pages use a dedicated parser instead of prose extraction.
+It retains the single image inside the unique comic container and renders the
+image's hover text as a caption in cooked HTML and Markdown. Image URLs are
+resolved against the downloaded page; surrounding navigation and footer text
+are excluded. Comics without an unambiguous static image (such as interactive
+comics) report a parse failure rather than returning unrelated page text.

@@ -110,6 +110,33 @@ class GuardianDownloader(Downloader):
                           base_url=base_url)
 
 
+class XKCDDownloader(Downloader):
+    """A numbered comic is an image, not a prose article."""
+    def parse_html(self, raw, *, base_url=None):
+        soup = BeautifulSoup(raw, "html.parser")
+        comics = soup.select("#comic")
+        images = comics[0].find_all("img") if len(comics) == 1 else []
+        if len(images) != 1:
+            raise ValueError("No unambiguous XKCD comic image")
+        absolutize_references(soup, base_url)
+        image = images[0]
+        src = image.get("src", "")
+        parts = urlsplit(src)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None:
+            raise ValueError("Invalid XKCD comic image URL")
+        # Reconstruct just the comic; the title attribute contains its second
+        # joke and should remain readable on devices without a hover gesture.
+        body = BeautifulSoup("", "html.parser")
+        figure = body.new_tag("figure")
+        figure.append(body.new_tag("img", attrs={"src": src, "alt": image.get("alt", "")}))
+        if image.get("title", "").strip():
+            caption = body.new_tag("figcaption")
+            caption.string = image["title"]
+            figure.append(caption)
+        body.append(figure)
+        return cooked_fields(str(body))
+
+
 def youtube_video_id(url):
     """Recognize video URLs, not arbitrary YouTube pages or lookalike hosts."""
     p = urlsplit(url)
@@ -169,6 +196,8 @@ def downloader_for(url):
         return SlashdotDownloader()
     if host in ("theguardian.com", "www.theguardian.com"):
         return GuardianDownloader()
+    if host in ("xkcd.com", "www.xkcd.com") and re.fullmatch(r"/[0-9]+/?", urlsplit(url).path):
+        return XKCDDownloader()
     if host in ("bloomberg.com", "www.bloomberg.com"):
         return BloombergDownloader()
     if host in ("theregister.com", "www.theregister.com", "theregister.co.uk", "www.theregister.co.uk"):
@@ -813,6 +842,11 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None, base_u
     cooked = remove_related_sections(cooked)
     if candidate is not None and lead_figure_selector:
         cooked = restore_lead_figure(cooked, candidate, lead_figure_selector)
+    return cooked_fields(cooked)
+
+
+def cooked_fields(cooked):
+    """Build both derived formats with a shared output-size limit."""
     markdown = markdownify(cooked, heading_style="ATX").strip()
     if not markdown:
         raise ValueError("No Markdown extracted")

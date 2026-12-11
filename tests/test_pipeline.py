@@ -555,3 +555,51 @@ class LeadFigureTests(unittest.TestCase):
         self.assertEqual(p.restore_lead_figure(cooked, soup.article, "figure"), cooked)
         soup.article.append(p.BeautifulSoup('<figure><img src="https://example.com/b.jpg"></figure>', "html.parser"))
         self.assertEqual(p.restore_lead_figure("<p>Text</p>", soup.article, "figure"), "<p>Text</p>")
+
+
+class XKCDTests(unittest.TestCase):
+    def test_static_comic_and_hover_caption(self):
+        url = "https://xkcd.com/3336/"
+        raw = """<div id="middleContainer">
+            <div id="ctitle">Comic title</div>
+            <img src="/store.png">
+            <div id="comic"><img src="//imgs.xkcd.com/comics/example.png"
+                alt="Comic title" title="Hover &amp; &lt;joke&gt;" onload="bad()"></div>
+            <div id="footnote">Netscape Navigator boilerplate</div></div>"""
+        adapter = p.downloader_for(url)
+        self.assertIsInstance(adapter, p.XKCDDownloader)
+        with patch.object(p.trafilatura, "extract", side_effect=AssertionError("Not prose")):
+            result = adapter.parse_html(raw, base_url=url)
+        self.assertEqual(result["parse.status"], "succeeded")
+        self.assertIn("https://imgs.xkcd.com/comics/example.png", result["markdown"])
+        soup = p.BeautifulSoup(result["cooked"], "html.parser")
+        self.assertEqual(len(soup.find_all("img")), 1)
+        self.assertEqual(soup.img["src"], "https://imgs.xkcd.com/comics/example.png")
+        self.assertEqual(soup.img["alt"], "Comic title")
+        self.assertEqual(soup.figcaption.get_text(), "Hover & <joke>")
+        self.assertNotIn("onload", soup.img.attrs)
+        self.assertIn("Hover", result["markdown"])
+        for field in ("cooked", "markdown"):
+            self.assertNotIn("Netscape", result[field])
+            self.assertNotIn("store.png", result[field])
+
+    def test_image_only_and_dispatch(self):
+        url = "https://www.xkcd.com/123"
+        result = p.downloader_for(url).parse_html(
+            '<div id="comic"><img src="/comic.png" alt="Example"></div>', base_url=url)
+        self.assertIn("https://www.xkcd.com/comic.png", result["markdown"])
+        self.assertNotIn("figcaption", result["cooked"])
+        for url in ("https://xkcd.com/about/", "https://xkcd.com.evil.test/123/"):
+            self.assertIs(type(p.downloader_for(url)), p.Downloader)
+
+    def test_missing_ambiguous_or_invalid_comic(self):
+        adapter = p.downloader_for("https://xkcd.com/1/")
+        for html in (
+            '<div id="footnote">Footer</div>',
+            '<div id="comic"><canvas></canvas></div>',
+            '<div id="comic"><img src="/a"><img src="/b"></div>',
+            '<div id="comic"><img src="/a"></div><div id="comic"></div>',
+            '<div id="comic"><img src="javascript:bad()"></div>',
+        ):
+            with self.subTest(html=html), self.assertRaises(ValueError):
+                adapter.parse_html(html, base_url="https://xkcd.com/1/")
