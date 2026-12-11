@@ -68,15 +68,6 @@ class Downloader:
 
 
 class BBCDownloader(Downloader):
-    def parse_html(self, raw):
-        # Publication dates are already displayed by Deck. BBC exposes a
-        # visually hidden label that Trafilatura otherwise retains alone.
-        soup = BeautifulSoup(raw, "html.parser")
-        for node in soup.select('[data-testid="metadata"]'):
-            if node.select_one('time[data-testid="timestamp"]'):
-                node.decompose()
-        return parse_html(str(soup))
-
     def accept_url(self, url):
         path = urlsplit(url).path
         return path != "/iplayer" and not path.startswith(("/iplayer/", "/sounds/", "/audio/", "/programmes/", "/news/videos/"))
@@ -389,9 +380,9 @@ def remove_related_sections(cooked):
 
 
 def parse_html(raw):
-    # Remove common interactive elements before article extraction.
+    # Remove common interactive and visually hidden elements before extraction.
     soup = BeautifulSoup(raw, "html.parser")
-    for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true]"):
+    for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()
     cooked = trafilatura.extract(
         str(soup), output_format="html", favor_precision=True, include_formatting=True,
