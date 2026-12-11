@@ -28,7 +28,7 @@ summary { cursor: pointer; padding: 4px 8px; color: var(--muted); font-size: 12p
 .reader-inner > h1 { font-size: 22px; line-height: 1.2; margin: 0 0 5px; color: #f1f2f4; }
 .reader-inner > .meta { margin-bottom: 10px; }
 a { color: #86b9eb; }
-.content { font: 16px/1.5 Georgia, serif; }
+.content { font: 18px/1.5 system-ui, sans-serif; }
 .content p { margin: 0 0 .75em; }
 .content h1,.content h2,.content h3,.content h4 { font-family: system-ui,sans-serif; line-height: 1.25; margin: .8em 0 .35em; }
 .content h1 { font-size: 22px; } .content h2 { font-size: 19px; } .content h3 { font-size: 17px; }
