@@ -121,6 +121,9 @@ class DashboardTest(unittest.TestCase):
                 req = Request(base + "/api/opml", data=json.dumps({"xml": '<opml><body><outline text="Imported" xmlUrl="https://example.org/imported"/></body></opml>'}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
                 with urlopen(req) as response:
                     self.assertEqual(json.load(response)["added"], 1)
+                req = Request(base + "/api/read", data=json.dumps({"id": str(self.id), "read": True}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
+                with urlopen(req) as response:
+                    self.assertEqual(json.load(response)["total"], 0)
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base + "/api/articles?offset=-1")
                 self.assertEqual(error.exception.code, 400)
@@ -140,6 +143,30 @@ class DashboardTest(unittest.TestCase):
             self.data.add_source("Other", "https://example.org/rss")
         with self.assertRaises(ValueError):
             self.data.add_source("Bad", "file:///etc/passwd")
+
+    def test_read_state_persistent_shared_and_late(self):
+        self.assertFalse(self.data.list([], 0)["articles"][0]["read"])
+        self.data.change_read({"id": str(self.id), "read": True})
+        self.assertEqual(self.data.sources()["total"], 0)
+        self.assertTrue(DashboardData(self.db).detail(str(self.id))["read"])
+        self.data.change_read({"id": str(self.id), "read": False})
+        self.assertEqual(self.data.sources()["total"], 1)
+        self.data.change_read({"action": "all", "sources": ["BBC"]})
+        self.assertTrue(self.data.detail(str(self.id))["read"])
+        late = self.db.articles.insert_one({"sources": ["BBC"], "time": datetime(2000, 1, 1), "download": {"status": "succeeded"}}).inserted_id
+        self.assertFalse(self.data.detail(str(late))["read"])
+        self.assertEqual(self.data.sources()["total"], 1)
+
+    def test_read_ranges(self):
+        from dashboard.read_state import change, contains
+        state = {}
+        for number in [5, 4, 3, 1, 2]:
+            state = change(state, number, True)
+        self.assertEqual(state, {"read_through": 5, "read_ranges": []})
+        state = change(state, 3, False)
+        self.assertEqual(state, {"read_through": 2, "read_ranges": [[4, 5]]})
+        self.assertFalse(contains(state, 3))
+        self.assertEqual(change(state, 3, True), {"read_through": 5, "read_ranges": []})
 
     def test_opml_import_export(self):
         xml = '<opml version="2.0"><body><outline text="Tech"><outline text="Nested"><outline text="Example" xmlUrl="https://example.org/feed"/><outline text="Example" xmlUrl="https://example.org/feed2"/><outline text="Duplicate" xmlUrl="https://example.org/feed?utm_source=x"/><outline text="Bad" xmlUrl="file:///etc/passwd"/></outline></outline></body></opml>'

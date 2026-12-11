@@ -16,6 +16,7 @@ from bs4 import BeautifulSoup, NavigableString, Tag, Comment
 from pymongo.errors import PyMongoError, DuplicateKeyError
 import deck
 import pipeline
+from dashboard.read_state import ReadState
 
 STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
@@ -97,15 +98,24 @@ class DashboardData:
         self.articles = db.articles
         self.jobs = {}
         self.job_lock = threading.Lock()
+        self.read_lock = threading.RLock()
+        self.read_state = ReadState(db)
 
     def sources(self):
-        counts = {r["_id"]: r["count"] for r in self.articles.aggregate([
-            {"$match": VISIBLE_ARTICLES}, {"$unwind": "$sources"}, {"$group": {"_id": "$sources", "count": {"$sum": 1}}}])}
+        with self.read_lock:
+            rows, states = self.read_state.snapshot()
+            counts = {}
+            unread = 0
+            for row in rows:
+                if not self.read_state.is_read(row, states):
+                    unread += 1
+                    for name in set(row.get("sources", [])):
+                        counts[name] = counts.get(name, 0) + 1
         groups = {}
         for source in deck.configured_sources(self.db):
             groups.setdefault(source.section, []).append({"name": source.name, "count": counts.get(source.name, 0)})
         order = sorted(groups, key=lambda name: (DEFAULT_SECTIONS.index(name) if name in DEFAULT_SECTIONS else len(DEFAULT_SECTIONS), name.casefold()))
-        return {"total": self.articles.count_documents(VISIBLE_ARTICLES),
+        return {"total": unread,
                 "groups": [{"name": name, "sources": groups[name]} for name in order],
                 "sections": list(dict.fromkeys([*DEFAULT_SECTIONS, *order]))}
 
@@ -240,11 +250,34 @@ class DashboardData:
         with self.job_lock:
             return dict(self.jobs.get(name, {"status": "unknown"}))
 
+    def change_read(self, body):
+        with self.read_lock:
+            rows, states = self.read_state.snapshot()
+            if body.get("action") == "all":
+                names = body.get("sources", [])
+                if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                    raise ValueError("Invalid sources")
+                self.read_state.mark_all(rows, set(names))
+            else:
+                identifier = body.get("id")
+                read = body.get("read")
+                if not isinstance(identifier, str) or not ObjectId.is_valid(identifier) or not isinstance(read, bool):
+                    raise ValueError("Invalid read state")
+                row = next((r for r in rows if r["_id"] == ObjectId(identifier)), None)
+                if row is None:
+                    raise ValueError("Article not found")
+                for name, seq in row.get("read_seq", {}).items():
+                    self.read_state.set(name, seq, read)
+            return self.sources()
+
     def list(self, sources, offset):
         query = dict(VISIBLE_ARTICLES)
         if sources:
             query["sources"] = {"$in": sources}
         # Project before sorting: raw/cooked HTML can exceed Atlas's sort memory cap.
+        with self.read_lock:
+            snapshot, states = self.read_state.snapshot()
+            by_id = {row["_id"]: row for row in snapshot}
         rows = list(self.articles.aggregate([
             {"$match": query},
             {"$project": PROJECTION},
@@ -252,17 +285,24 @@ class DashboardData:
             {"$skip": offset},
             {"$limit": 101},
         ]))
-        return {"articles": [article_meta(r) for r in rows[:100]], "more": len(rows) > 100}
+        return {"articles": [{**article_meta(r), "read": self.read_state.is_read(by_id.get(r["_id"], {}), states)} for r in rows[:100]], "more": len(rows) > 100}
 
     def detail(self, identifier):
         if not ObjectId.is_valid(identifier):
             return None
         row = self.articles.find_one({"_id": ObjectId(identifier), **VISIBLE_ARTICLES}, {
             **PROJECTION, "cooked": 1, "parse.html": 1, "parse.status": 1,
-            "download.final_url": 1})
+            "download.final_url": 1, "read_seq": 1})
         if row is None:
             return None
         result = article_meta(row)
+        with self.read_lock:
+            if not set(row.get("sources", [])).issubset(row.get("read_seq", {})):
+                snapshot, states = self.read_state.snapshot()
+                row["read_seq"] = next((r.get("read_seq", {}) for r in snapshot if r["_id"] == row["_id"]), {})
+            else:
+                states = self.read_state.states()
+            result["read"] = self.read_state.is_read(row, states)
         base = safe_url(row.get("download", {}).get("final_url")) or result["url"]
         parsed = row.get("parse", {})
         result["html"] = sanitize(row.get("cooked") or parsed.get("html"), base)
@@ -289,7 +329,7 @@ def make_handler(data):
             self.respond(status, json.dumps(value, ensure_ascii=False).encode())
 
         def do_POST(self):
-            if self.path not in ("/api/sources", "/api/source-action", "/api/opml"):
+            if self.path not in ("/api/sources", "/api/source-action", "/api/opml", "/api/read"):
                 return self.json(404, {"error": "Not found"})
             # JSON-only same-origin requests; reject cross-site browser writes.
             if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
@@ -303,6 +343,8 @@ def make_handler(data):
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError("Invalid request")
+                if self.path == "/api/read":
+                    return self.json(200, data.change_read(body))
                 if self.path == "/api/opml":
                     return self.json(200, data.import_opml(body.get("xml")))
                 if self.path == "/api/source-action":

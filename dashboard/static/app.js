@@ -24,6 +24,27 @@ function dateLabel(value) {
 function metadata(a) { return [a.sources.join(", "), dateLabel(a.date)].filter(Boolean).join(" · "); }
 let filter = [], offset = 0, listVersion = 0, detailVersion = 0;
 let selectedSource, selectedItem;
+let readWrites = Promise.resolve();
+function applyCounts(data) {
+    const counts = new Map(data.groups.flatMap(g => g.sources.map(s => [s.name, s.count])));
+    for (const b of sources.querySelectorAll('.source')) {
+        const count = b.querySelector('.count');
+        if (!count) continue;
+        if (!b.sourceNames.length) count.textContent = data.total;
+        else if (b.sourceNames.length === 1) count.textContent = counts.get(b.sourceNames[0]) ?? 0;
+    }
+}
+function writeRead(body) {
+    const job = readWrites.then(async () => {
+        const response = await fetch('/api/read', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'HTTP ' + response.status);
+        applyCounts(data);
+    });
+    readWrites = job.catch(err => window.alert(err.message));
+    return job;
+}
+
 let sections = [], sourceMenu;
 function closeSourceMenu() { sourceMenu?.remove(); sourceMenu = null; }
 document.addEventListener('click', closeSourceMenu);
@@ -155,7 +176,13 @@ function addSourceControl() {
                 " duplicates and " + result.invalid + " invalid URLs. New feeds will be indexed on the next scheduled run.");
         } catch (err) { window.alert(err.message); }
     };
-    options.append(importButton, exportLink);
+    const markAll = element("button", "Mark section as read");
+    markAll.onclick = async () => {
+        menu.open = false;
+        if (!window.confirm("Mark all currently downloaded articles in this section as read?")) return;
+        try { await writeRead({action: "all", sources: [...filter]}); await loadList(); } catch (_) {}
+    };
+    options.append(importButton, exportLink, markAll);
     menu.append(toggle, options);
     toolbar.append(button, menu, input);
     box.append(toolbar);
@@ -220,11 +247,13 @@ async function loadList(append = false) {
         for (const a of data.articles) {
             const b = element("button", null, "item");
             b.append(element("span", a.title, "item-title"), element("span", metadata(a), "meta"));
+            b.classList.toggle("read", a.read);
+            b.articleId = a.id;
             b.onclick = () => {
                 selectedItem?.classList.remove("selected");
                 selectedItem = b;
                 b.classList.add("selected");
-                loadDetail(a.id);
+                loadDetail(a.id, true);
             };
             articles.append(b);
             first ||= b;
@@ -235,7 +264,11 @@ async function loadList(append = false) {
             more.onclick = () => { more.remove(); loadList(true); };
             articles.append(more);
         }
-        if (!append && first) first.click();
+        if (!append && first) {
+            selectedItem = first;
+            first.classList.add("selected");
+            loadDetail(first.articleId, false);
+        }
         return first;
     } catch (err) {
         if (version !== listVersion) return;
@@ -247,7 +280,7 @@ async function loadList(append = false) {
         }
     }
 }
-async function loadDetail(id) {
+async function loadDetail(id, mark = false) {
     const version = ++detailVersion;
     message(reader, "Loading article…");
     reader.scrollTop = 0;
@@ -264,6 +297,21 @@ async function loadDetail(id) {
             link.rel = "noopener noreferrer";
             meta.append(document.createTextNode(" · "), link);
         }
+        let isRead = a.read;
+        const toggle = element("button", isRead ? "Mark unread" : "Mark read", "read-toggle");
+        async function setRead(value) {
+            toggle.disabled = true;
+            try {
+                await writeRead({id, read: value});
+                isRead = value;
+                toggle.textContent = value ? "Mark unread" : "Mark read";
+                for (const item of articles.querySelectorAll(".item")) {
+                    if (item.articleId === id) item.classList.toggle("read", value);
+                }
+            } catch (_) {} finally { toggle.disabled = false; }
+        }
+        toggle.onclick = () => setRead(!isRead);
+        meta.append(document.createTextNode(" · "), toggle);
         page.append(meta);
         const content = element("div", null, "content");
         if (a.html) content.innerHTML = a.html; // Server reconstructs allowlisted HTML.
@@ -273,6 +321,7 @@ async function loadDetail(id) {
         }
         page.append(content);
         reader.replaceChildren(page);
+        if (mark && !isRead) setRead(true);
     } catch (err) {
         if (version === detailVersion) message(reader, "Cannot load article: " + err.message);
     }

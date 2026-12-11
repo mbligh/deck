@@ -56,3 +56,7 @@ a { color: #86b9eb; }
 .opml-options { position: absolute; right: 0; top: 100%; z-index: 12; min-width: 132px; background: #202328; border: 1px solid var(--edge); box-shadow: 0 4px 14px #0008; }
 .opml-options button, .opml-options a { display: block; width: 100%; padding: 7px 9px; text-decoration: none; color: inherit; white-space: nowrap; }
 .opml-options a:hover { background: #30363e; }
+
+.item.read .item-title { color: var(--muted); font-weight: 400; }
+.item.selected.read .item-title { color: #b7c7d6; }
+.read-toggle { padding: 0 3px; color: #86b9eb; text-decoration: underline; }
