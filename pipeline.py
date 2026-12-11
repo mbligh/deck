@@ -707,6 +707,27 @@ def normalize_featured_image(article):
     body.insert(0, figure.extract())
 
 
+def normalize_wrapped_images(article):
+    """Expose single, captionless images hidden in figure layout wrappers."""
+    for figure in article.find_all("figure"):
+        images = figure.find_all("img")
+        if len(images) != 1 or figure.get_text(strip=True):
+            continue
+        image = images[0]
+        if not image.get("src") or image.parent is figure:
+            continue
+        if any(tag.name not in {"div", "span", "a", "img", "figcaption"}
+               for tag in figure.find_all(True)):
+            continue
+        # Keep an image link, but discard empty layout wrappers that the
+        # extractor otherwise treats as boilerplate.
+        link = image.find_parent("a")
+        content = link if link and figure in link.parents else image
+        paragraph = BeautifulSoup("", "html.parser").new_tag("p")
+        paragraph.append(content.extract())
+        figure.replace_with(paragraph)
+
+
 def parse_html(raw, *, fallback_selector=None, base_url=None):
     # Remove common interactive and visually hidden elements before extraction.
     soup = BeautifulSoup(raw, "html.parser")
@@ -720,6 +741,7 @@ def parse_html(raw, *, fallback_selector=None, base_url=None):
     candidate = primary_article(soup)
     if candidate is not None:
         normalize_featured_image(candidate)
+        normalize_wrapped_images(candidate)
     def extract(node):
         cooked = trafilatura.extract(
             str(node), output_format="html", favor_precision=True, include_formatting=True,
@@ -1002,4 +1024,5 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
             # deferred to the next invocation.
             time.sleep(min(policy.default, 3))
     return count
+
 

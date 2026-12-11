@@ -496,3 +496,33 @@ class YouTubeTests(unittest.TestCase):
             self.assertIn("https://example.com/video-description", fields["cooked"])
             with self.assertRaises(MarkupResemblesLocatorWarning):
                 p.BeautifulSoup("https://example.com", "html.parser")
+
+
+class WrappedImageTests(unittest.TestCase):
+    def test_wrapped_article_photos_survive_extraction(self):
+        text = ("This is an article about preparing a dessert with a few simple "
+                "ingredients. The instructions describe each step of the process. "
+                "The pictures illustrate the finished dish and the steps involved.")
+        raw = f"""<html><body><main><article>
+          <div class="entry-content"><p>{text}</p>
+          <div class="image-block"><figure class="intrinsic"><div><div>
+            <img data-src="/first.jpg" alt="First photo">
+          </div></div><figcaption><div></div></figcaption></figure></div>
+          <p>{text} Further instructions are provided here.</p>
+          <div class="image-block"><figure><div><img src="/second.jpg"></div></figure></div>
+          <p>{text} The recipe is now complete.</p></div></article>
+          <aside><img src="/unrelated.jpg"></aside></main></body></html>"""
+        result = p.parse_html(raw, base_url="https://example.com/recipe")
+        for name in ("first", "second"):
+            self.assertIn(f"https://example.com/{name}.jpg", result["cooked"])
+            self.assertIn(f"https://example.com/{name}.jpg", result["markdown"])
+        self.assertNotIn("unrelated.jpg", result["cooked"])
+        self.assertLess(result["cooked"].index("first.jpg"), result["cooked"].index("second.jpg"))
+
+    def test_caption_and_multiple_images_untouched(self):
+        soup = p.BeautifulSoup('<article><figure><div><img src="/a.jpg"></div>'
+            '<figcaption>Caption</figcaption></figure><figure><div><img src="/b.jpg">'
+            '<img src="/c.jpg"></div></figure></article>', "html.parser")
+        original = str(soup)
+        p.normalize_wrapped_images(soup.article)
+        self.assertEqual(str(soup), original)

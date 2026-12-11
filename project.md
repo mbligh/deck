@@ -221,3 +221,10 @@ Deploy the updated parser to all workers before starting compaction.
 
 URL-only YouTube RSS descriptions are valid; suppress BeautifulSoup's locator
 warning only during parsing of these descriptions. Other warnings remain enabled.
+
+
+Within an unambiguous main article, captionless single-image figures with
+nested layout wrappers are normalized to a paragraph containing the original
+image (and its link if present). This keeps otherwise discarded article photos
+in their original order without importing surrounding banners or galleries.
+Captioned figures and multi-image figures are unaffected.
