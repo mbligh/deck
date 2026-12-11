@@ -26,6 +26,14 @@ class ReparseTests(unittest.TestCase):
         self.assertEqual(before["download"], after["download"])
         self.assertEqual(before["raw_html"], after["raw_html"])
 
+    def test_reparse_uses_final_url(self):
+        self.db.articles.update_one({}, {"$set": {
+            "download.final_url": "https://redirect.test/news/item",
+            "raw_html": b'<article><p>Article <a href="other">link</a></p></article>'}})
+        with patch.object(pipeline.trafilatura, "extract", return_value="<p>New</p>") as extract:
+            pipeline.reparse(self.db)
+        self.assertIn('href="https://redirect.test/news/other"', extract.call_args.args[0])
+
     def test_preview_and_scope(self):
         before = self.db.articles.find_one()
         self.assertEqual(pipeline.reparse(self.db, ["BBC"])["succeeded"], 0)
@@ -82,3 +90,4 @@ class ReparseTests(unittest.TestCase):
                 pipeline.reparse(self.db)
         self.assertIn("ValueError: No useful text", log.getvalue())
         self.assertEqual(self.db.articles.find_one()["parse"]["error"], "ValueError: No useful text")
+

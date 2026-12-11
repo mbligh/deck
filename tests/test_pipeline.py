@@ -175,6 +175,55 @@ class QueueTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 adapter.parse_html(raw)
 
+    def test_absolute_references_before_extraction(self):
+        from bs4 import BeautifulSoup
+        raw = """<html><head><base href="/assets/"></head><body><article>
+          <a href="../page?x=1#part">Link</a><a href="#anchor">Anchor</a>
+          <img src="pic.jpg?signature=abc&amp;x=2" srcset="small.jpg 1x, //cdn.test/large.jpg 2x">
+          <img src="/root.jpg"><img src="https://cdn.test/existing.jpg">
+          <a href="mailto:test@example.com">Email</a><video poster="poster.jpg"></video>
+          <img srcset="data:image/png;base64,abc 1x, next.jpg 2x">
+          <blockquote cite="../quote">Quote</blockquote>
+        </article></body></html>"""
+        with patch.object(p.trafilatura, "extract", return_value="<p>Article</p>") as extract:
+            p.parse_html(raw, base_url="https://example.com/news/item")
+        soup = BeautifulSoup(extract.call_args.args[0], "html.parser")
+        self.assertEqual([a["href"] for a in soup.find_all("a")], [
+            "https://example.com/page?x=1#part", "https://example.com/assets/#anchor", "mailto:test@example.com"])
+        self.assertEqual(soup.img["src"], "https://example.com/assets/pic.jpg?signature=abc&x=2")
+        self.assertEqual(soup.img["srcset"], "https://example.com/assets/small.jpg 1x, https://cdn.test/large.jpg 2x")
+        self.assertEqual(soup.find_all("img")[1]["src"], "https://example.com/root.jpg")
+        self.assertEqual(soup.find_all("img")[2]["src"], "https://cdn.test/existing.jpg")
+        self.assertEqual(soup.find_all("img")[3]["srcset"], "data:image/png;base64,abc 1x, https://example.com/assets/next.jpg 2x")
+        self.assertEqual(soup.video["poster"], "https://example.com/assets/poster.jpg")
+        self.assertEqual(soup.blockquote["cite"], "https://example.com/quote")
+
+    def test_image_caption_layout_table(self):
+        from bs4 import BeautifulSoup
+        raw = """<html><body><article><p>Introductory article text explaining the topic in some detail.</p>
+          <table><tbody><tr><td><a href="photo.jpg"><img src="photo.jpg" alt="Photo"></a></td></tr>
+          <tr><td><i>A useful caption</i></td></tr></tbody></table>
+          <p>More article prose explaining the details of the photograph and its context.</p></article></body></html>"""
+        with patch.object(p.trafilatura, "extract", return_value="<p>Article</p>") as extract:
+            p.parse_html(raw, base_url="https://example.com/news/item")
+        soup = BeautifulSoup(extract.call_args.args[0], "html.parser")
+        self.assertIsNone(soup.table)
+        self.assertEqual(soup.figure.img["src"], "https://example.com/news/photo.jpg")
+        self.assertEqual(soup.figcaption.i.text, "A useful caption")
+        result = p.parse_html(raw, base_url="https://example.com/news/item")
+        self.assertIn("https://example.com/news/photo.jpg", result["cooked"])
+        self.assertIn("https://example.com/news/photo.jpg", result["markdown"])
+
+    def test_data_tables_untouched(self):
+        from bs4 import BeautifulSoup
+        raw = """<table><tr><th>Image</th><th>Description</th></tr><tr><td><img src="a.jpg"></td><td>Data</td></tr></table>
+          <table><tr><td><img src="b.jpg"></td><td>Data</td></tr><tr><td>Caption</td></tr></table>
+          <table><tr><td><img src="c.jpg">Label</td></tr><tr><td>Data</td></tr></table>"""
+        soup = BeautifulSoup(raw, "html.parser")
+        before = str(soup)
+        p.normalize_image_tables(soup)
+        self.assertEqual(str(soup), before)
+
     def test_generic_paragraph_normalization(self):
         from bs4 import BeautifulSoup
         soup = BeautifulSoup('<div class="p other" id="keep">One <a href="/a">link</a> here.</div><div class="p"><span><ul><li>Block</li></ul></span></div><div class="p"><p>Existing</p></div><div class="paragraph">Ordinary</div>', "html.parser")
@@ -313,3 +362,4 @@ class QueueTests(unittest.TestCase):
                 self.assertFalse(p.downloader_for(url).accept_url(url))
                 self.source.entries = [deck.Entry(self.source, "v", "Video", link=url)]
                 self.assertEqual(p.index_entries(self.source, self.db), 0)
+

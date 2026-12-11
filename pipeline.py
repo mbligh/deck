@@ -63,8 +63,8 @@ class Downloader:
         """Return (raw HTML bytes, redirect URL, MIME type)."""
         return fetch(url, session, deadline)
 
-    def parse_html(self, raw):
-        return parse_html(raw)
+    def parse_html(self, raw, *, base_url=None):
+        return parse_html(raw, base_url=base_url)
 
 
 class BBCDownloader(Downloader):
@@ -82,21 +82,22 @@ class BloombergDownloader(Downloader):
 
 
 class SlashdotDownloader(Downloader):
-    def parse_html(self, raw):
+    def parse_html(self, raw, *, base_url=None):
         soup = BeautifulSoup(raw, "html.parser")
+        absolutize_references(soup, base_url)
         bodies = soup.select('article div.p[id^="text-"]')
         if len(bodies) == 1:
             body = bodies[0]
             try:
-                return parse_html("<html><body><article>" + str(body) + "</article></body></html>")
+                return parse_html("<html><body><article>" + str(body) + "</article></body></html>", base_url=base_url)
             except ValueError:
                 pass  # Preserve ordinary extraction for unusual or short stories.
-        return parse_html(raw)
+        return parse_html(raw, base_url=base_url)
 
 
 class RegisterDownloader(Downloader):
-    def parse_html(self, raw):
-        return parse_html(raw, fallback_selector="main article .bodytext")
+    def parse_html(self, raw, *, base_url=None):
+        return parse_html(raw, fallback_selector="main article .bodytext", base_url=base_url)
 
 
 def downloader_for(url):
@@ -442,11 +443,119 @@ def normalize_paragraphs(soup):
         node.append(paragraph)
 
 
-def parse_html(raw, *, fallback_selector=None):
+def absolute_reference(value, base_url):
+    """Resolve references without stripping queries, fragments or CDN signatures."""
+    if not isinstance(value, str) or not value.strip():
+        return value
+    try:
+        return urljoin(base_url, value.strip())
+    except ValueError:
+        return value
+
+
+def absolutize_srcset(value, base_url):
+    # Srcset URLs run to whitespace (commas can occur inside URLs, especially
+    # data URLs). Trailing commas terminate a candidate; descriptors run to
+    # the next separator. Preserve descriptors and existing separators.
+    i, spans = 0, []
+    while i < len(value):
+        while i < len(value) and (value[i].isspace() or value[i] == ","):
+            i += 1
+        start = i
+        while i < len(value) and not value[i].isspace():
+            i += 1
+        end = i
+        while end > start and value[end - 1] == ",":
+            end -= 1
+        if end > start:
+            spans.append((start, end))
+        if end != i:
+            continue
+        depth = 0
+        while i < len(value):
+            char = value[i]
+            if char == "," and not depth:
+                i += 1
+                break
+            if char == "(":
+                depth += 1
+            elif char == ")" and depth:
+                depth -= 1
+            i += 1
+    for start, end in reversed(spans):
+        value = value[:start] + absolute_reference(value[start:end], base_url) + value[end:]
+    return value
+
+
+def absolutize_references(soup, base_url):
+    if not base_url:
+        return
+    base = soup.find("base", href=True)
+    if base:
+        candidate = absolute_reference(base["href"], base_url)
+        try:
+            parts = urlsplit(candidate)
+            if parts.scheme in ("http", "https") and parts.hostname:
+                base_url = candidate
+        except ValueError:
+            pass
+    for node in soup.find_all(True):
+        if node.name == "base":
+            continue
+        for attr in ("href", "src", "poster", "cite", "longdesc", "data-src",
+                     "data-original", "data-lazy-src", "data-href", "action", "formaction", "background", "xlink:href"):
+            if attr in node.attrs:
+                node[attr] = absolute_reference(node[attr], base_url)
+        for attr in ("srcset", "data-srcset", "imagesrcset"):
+            if isinstance(node.get(attr), str):
+                node[attr] = absolutize_srcset(node[attr], base_url)
+
+
+def normalize_image_tables(soup):
+    """Convert only unambiguous two-row image/caption layout tables."""
+    for table in soup.find_all("table"):
+        if table.find(["table", "th", "thead", "tfoot", "caption"]):
+            continue
+        rows = table.find_all("tr")
+        if len(rows) != 2:
+            continue
+        cells = [row.find_all("td", recursive=False) for row in rows]
+        if any(len(row) != 1 for row in cells):
+            continue
+        image_cell, caption_cell = (row[0] for row in cells)
+        if any(cell.has_attr("rowspan") or cell.has_attr("colspan") for cell in (image_cell, caption_cell)):
+            continue
+        images = image_cell.find_all("img")
+        if len(images) != 1 or not images[0].get("src") or image_cell.get_text(strip=True):
+            continue
+        if not caption_cell.get_text(strip=True) or caption_cell.find(["img", "video", "audio", "svg"]):
+            continue
+        if any(tag.name not in INLINE_TAGS | {"div", "p", "center"} for tag in table.find_all(True)
+               if tag not in [*rows, image_cell, caption_cell] and tag.name != "tbody"):
+            continue
+        image = images[0]
+        link = image.find_parent("a")
+        figure = soup.new_tag("figure")
+        # A link to the identical image is just a zoom wrapper. Preserve
+        # links to different destinations, including higher-resolution images.
+        if link and link.get("href") and link["href"] != image["src"]:
+            figure.append(link.extract())
+        else:
+            figure.append(image.extract())
+        caption = soup.new_tag("figcaption")
+        for child in list(caption_cell.contents):
+            caption.append(child.extract())
+        figure.append(caption)
+        table.replace_with(figure)
+
+
+def parse_html(raw, *, fallback_selector=None, base_url=None):
     # Remove common interactive and visually hidden elements before extraction.
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()
+    absolutize_references(soup, base_url)
+    normalize_image_tables(soup)
     normalize_paragraphs(soup)
     candidate = primary_article(soup)
     def extract(node):
@@ -548,7 +657,7 @@ def parse_article(db, article):
         if not adapter.accept_url(url):
             fields = {"parse.status": "skipped", "parse.error": "Non-article media page"}
         else:
-            fields = adapter.parse_html(article["raw_html"])
+            fields = adapter.parse_html(article["raw_html"], base_url=url)
     except Exception as exc:
         message = " ".join(str(exc).split())[:500]
         fields = {"parse.status": "failed", "parse.error": f"{type(exc).__name__}: {message}" if message else type(exc).__name__}
@@ -649,3 +758,4 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
             # deferred to the next invocation.
             time.sleep(min(policy.default, 3))
     return count
+
