@@ -18,7 +18,8 @@ import pipeline
 
 STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
-          "/app.js": ("app.js", "text/javascript")}
+          "/app.js": ("app.js", "text/javascript"),
+          "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 PROJECTION = {k: 1 for k in ("title", "summary", "sources", "url", "time", "inserted")}
 VISIBLE_ARTICLES = {"download.status": "succeeded"}
 GROUPS = {

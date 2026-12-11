@@ -99,8 +99,13 @@ class DashboardTest(unittest.TestCase):
             base = f"http://127.0.0.1:{server.server_port}"
             try:
                 with urlopen(base + "/") as response:
-                    self.assertIn(b'id="deck"', response.read())
+                    page = response.read()
+                    self.assertIn(b'id="deck"', page)
+                    self.assertIn(b'href="/favicon.svg"', page)
                     self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
+                with urlopen(base + "/favicon.svg") as response:
+                    self.assertEqual(response.headers.get_content_type(), "image/svg+xml")
+                    self.assertIn(b"<svg", response.read())
                 with urlopen(base + "/api/articles?source=BBC") as response:
                     self.assertEqual(len(json.load(response)["articles"]), 1)
                 with urlopen(base + "/api/articles/" + str(self.id)) as response:

@@ -160,3 +160,5 @@ The dashboard + button accepts a feed URL and optional source name, saves it in 
 New RSS sources appear in the sidebar immediately after saving, with counts refreshed after indexing and downloading. The import status remains visible while the sidebar refreshes; subsequent refreshes preserve the selected source.
 
 The dashboard lists and counts only successfully downloaded articles (including downloaded articles whose extraction failed); queued and failed downloads remain in Atlas for normal processing. All sources remove elements with the visually-hidden CSS class before Trafilatura, avoiding stray accessibility labels such as BBC's Published marker while retaining visible timestamps for extraction. Existing articles can be reparsed from stored HTML.
+
+The dashboard tab uses a transparent SVG favicon depicting three red mixer sliders, served as a local static asset.
