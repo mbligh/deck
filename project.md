@@ -140,3 +140,5 @@ to the parse or download state cause the update to be skipped and reported.
 Article list queries explicitly project small metadata before sorting and pagination, avoiding Atlas's 32 MiB blocking-sort memory limit when raw and cooked HTML accumulate. Database errors log the MongoDB error code without exposing credentials or raw documents.
 
 The dashboard converts Trafilatura's `graphic` elements into ordinary sanitized `img` tags at render time, including existing cooked articles. Relative image URLs resolve against the final article URL; only HTTP(S) URLs are allowed. Images load directly in the browser, with no image download or storage by Deck.
+
+Article extraction uses Trafilatura's global precision mode to reduce boilerplate. A conservative publisher-independent postprocessing rule removes recognized trailing recommendation headings followed exclusively by lists, images or link-only blocks, without removing later substantive sections. Both cooked HTML and Markdown use the cleaned result. Existing articles can be refreshed with `./reparse --all`.

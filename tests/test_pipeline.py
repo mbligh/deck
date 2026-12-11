@@ -162,6 +162,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(result["markdown"], "Extracted article")
         self.assertNotIn("Menu", extract.call_args.args[0])
         self.assertEqual(extract.call_args.kwargs["output_format"], "html")
+        self.assertTrue(extract.call_args.kwargs["favor_precision"])
 
     def test_markdown_formatting(self):
         with patch.object(p.trafilatura, "extract", return_value='<h2>Heading</h2><p><strong>Bold</strong> <a href="https://example.com">Link</a></p>') as extract:
@@ -170,3 +171,16 @@ class QueueTests(unittest.TestCase):
         self.assertIn("**Bold**", result["markdown"])
         self.assertIn("[Link](https://example.com)", result["markdown"])
         extract.assert_called_once()
+
+    def test_related_tail_cleanup(self):
+        body = '<p>Article body</p><h2>Related topics</h2><ul><li><graphic src="/photo.jpg"/></li></ul>'
+        with patch.object(p.trafilatura, "extract", return_value=body):
+            result = p.parse_html(b"<article>Example</article>")
+        self.assertEqual(result["cooked"], "<p>Article body</p>")
+        self.assertEqual(result["markdown"], "Article body")
+
+    def test_related_heading_with_prose_preserved(self):
+        body = '<p>Article body</p><h2>Related topics</h2><p>Substantive discussion.</p><h2>Conclusion</h2><p>More prose.</p>'
+        self.assertEqual(p.remove_related_sections(body), body)
+        body = '<p>Article body</p><h2>Related topics</h2><ul><li>Link</li></ul><h2>Conclusion</h2><p>More prose.</p>'
+        self.assertEqual(p.remove_related_sections(body), body)

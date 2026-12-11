@@ -296,17 +296,54 @@ def fetch_curl(url, deadline):
         return raw, None, media
 
 
+RELATED_HEADINGS = {
+    "related topics", "related articles", "related stories", "related news",
+    "recommended reading", "more on this story", "you may also like",
+}
+
+
+def remove_related_sections(cooked):
+    """Remove recognizable trailing recommendation lists, not ordinary prose."""
+    soup = BeautifulSoup(cooked, "html.parser")
+    for heading in soup.find_all(["h2", "h3", "h4", "h5", "h6"]):
+        label = " ".join(heading.get_text(" ", strip=True).casefold().split()).rstrip(":")
+        if label not in RELATED_HEADINGS:
+            continue
+        # Only trim an end section with list/image/link content; preserve prose
+        # and any subsequent substantive section.
+        siblings = list(heading.find_next_siblings())
+        if not siblings or not heading.find_previous_sibling(["p", "div", "section", "ul", "ol", "blockquote"]):
+            continue
+        def recommendation(node):
+            if node.name in ("ul", "ol", "img", "graphic"):
+                return True
+            if node.name in ("p", "div", "section"):
+                links = node.find_all("a")
+                return bool(links) and not any(
+                    text.strip() for text in node.find_all(string=True)
+                    if not text.find_parent("a"))
+            return False
+        if not all(recommendation(node) for node in siblings):
+            continue
+        for node in siblings:
+            node.decompose()
+        heading.decompose()
+        return str(soup)
+    return cooked
+
+
 def parse_html(raw):
     # Remove common interactive elements before article extraction.
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true]"):
         node.decompose()
     cooked = trafilatura.extract(
-        str(soup), output_format="html", include_formatting=True,
+        str(soup), output_format="html", favor_precision=True, include_formatting=True,
         include_links=True, include_images=True, include_tables=True,
         include_comments=False)
     if not cooked or not BeautifulSoup(cooked, "html.parser").get_text(strip=True):
         raise ValueError("No article extracted")
+    cooked = remove_related_sections(cooked)
     markdown = markdownify(cooked, heading_style="ATX").strip()
     if not markdown:
         raise ValueError("No Markdown extracted")
