@@ -1,7 +1,7 @@
 # crontab
 
 ```
-*/10 * * * * cd /home/mbligh/deck && ./index && ./download
+*/10 * * * * (/home/mbligh/deck/index; /home/mbligh/deck/download) >> /home/mbligh/.log/deck 2>&1
 ```
 
 # reparse
