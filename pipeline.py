@@ -87,16 +87,10 @@ class SlashdotDownloader(Downloader):
         bodies = soup.select('article div.p[id^="text-"]')
         if len(bodies) == 1:
             body = bodies[0]
-            # Slashdot uses a div as a paragraph, with inline links and
-            # whitespace in its text nodes. Give Trafilatura a real paragraph.
-            if not body.find(["p", "div", "ul", "ol", "table", "blockquote",
-                              "pre", "section", "h1", "h2", "h3", "h4", "h5", "h6"]):
-                body.name = "p"
-                body.attrs = {}
-                try:
-                    return parse_html("<html><body><article>" + str(body) + "</article></body></html>")
-                except ValueError:
-                    pass  # Preserve ordinary extraction for unusual or short stories.
+            try:
+                return parse_html("<html><body><article>" + str(body) + "</article></body></html>")
+            except ValueError:
+                pass  # Preserve ordinary extraction for unusual or short stories.
         return parse_html(raw)
 
 
@@ -431,11 +425,29 @@ def primary_article(soup):
     return candidate
 
 
+# Only phrasing elements are suitable inside a paragraph. Unknown or block
+# descendants are left untouched rather than risking invalid nesting.
+INLINE_TAGS = set("a abbr b bdi bdo br cite code del dfn em i img ins kbd mark q ruby rp rt s samp small span strong sub sup time u var wbr".split())
+
+
+def normalize_paragraphs(soup):
+    """Wrap inline-only div.p contents in a semantic paragraph."""
+    for node in soup.select("div.p"):
+        if not node.get_text(strip=True) or any(
+                child.name not in INLINE_TAGS for child in node.find_all(True)):
+            continue
+        paragraph = soup.new_tag("p")
+        for child in list(node.contents):
+            paragraph.append(child.extract())
+        node.append(paragraph)
+
+
 def parse_html(raw, *, fallback_selector=None):
     # Remove common interactive and visually hidden elements before extraction.
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()
+    normalize_paragraphs(soup)
     candidate = primary_article(soup)
     def extract(node):
         cooked = trafilatura.extract(

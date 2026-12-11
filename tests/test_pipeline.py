@@ -175,6 +175,22 @@ class QueueTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 adapter.parse_html(raw)
 
+    def test_generic_paragraph_normalization(self):
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup('<div class="p other" id="keep">One <a href="/a">link</a> here.</div><div class="p"><span><ul><li>Block</li></ul></span></div><div class="p"><p>Existing</p></div><div class="paragraph">Ordinary</div>', "html.parser")
+        p.normalize_paragraphs(soup)
+        self.assertEqual(str(soup.find(id="keep").p), '<p>One <a href="/a">link</a> here.</p>')
+        self.assertEqual(soup.find(id="keep")["class"], ["p", "other"])
+        self.assertIsNone(soup.select("div.p")[1].p)
+        self.assertEqual(len(soup.select("div.p")[2].find_all("p")), 1)
+        self.assertIsNone(soup.select_one(".paragraph").p)
+        before = str(soup)
+        p.normalize_paragraphs(soup)
+        self.assertEqual(str(soup), before)
+        with patch.object(p.trafilatura, "extract", return_value="<p>Extracted</p>") as extract:
+            p.Downloader().parse_html('<div class="p">One <a href="/a">link</a> here.</div>')
+        self.assertIn('<p>One <a href="/a">link</a> here.</p>', extract.call_args.args[0])
+
     def test_slashdot_inline_whitespace(self):
         raw = b'<html><body><article><div class="p" id="text-123">The company has <a href="https://example.com">announced</a> a new product, <a href="https://example.org">today</a>. <i>The announcement includes several details about the product and when it will become available to customers.<br/><br/>The final quoted paragraph describes the next steps in the launch and the expected availability of the product.</i></div></article></body></html>'
         adapter = p.downloader_for("https://news.slashdot.org/story/a")
