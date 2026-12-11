@@ -2,9 +2,10 @@
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit, urljoin, unquote_plus
+from urllib.parse import urlsplit, urlunsplit, urljoin, unquote_plus, parse_qs
 from uuid import uuid4
 import json
+import re
 import time
 import subprocess
 import tempfile
@@ -100,8 +101,56 @@ class RegisterDownloader(Downloader):
         return parse_html(raw, fallback_selector="main article .bodytext", base_url=base_url)
 
 
+def youtube_video_id(url):
+    """Recognize video URLs, not arbitrary YouTube pages or lookalike hosts."""
+    p = urlsplit(url)
+    host = p.hostname or ""
+    parts = p.path.strip("/").split("/")
+    if host in ("youtu.be", "www.youtu.be"):
+        video = parts[0] if len(parts) == 1 else ""
+    elif host == "youtube.com" or host.endswith(".youtube.com"):
+        if p.path == "/watch":
+            video = parse_qs(p.query).get("v", [""])[0]
+        elif len(parts) == 2 and parts[0] in ("shorts", "live", "embed"):
+            video = parts[1]
+        else:
+            return None
+    else:
+        return None
+    return video if re.fullmatch(r"[A-Za-z0-9_-]{11}", video) else None
+
+
+class YouTubeDownloader(Downloader):
+    """Video entries use feed metadata, never the full player webpage."""
+    def fields(self, article):
+        video = youtube_video_id(article["url"])
+        thumbnail = f"https://i.ytimg.com/vi/{video}/hqdefault.jpg"
+        # Feed summaries may contain HTML. Keep only text and line breaks.
+        soup = BeautifulSoup(article.get("summary") or "", "html.parser")
+        for node in soup.select("script, style, iframe"):
+            node.decompose()
+        description = soup.get_text("\n", strip=True)
+        from html import escape
+        body = f'<figure><img src="{thumbnail}" alt="Video thumbnail"></figure>'
+        body += "".join(f"<p>{escape(line)}</p>" for line in description.splitlines() if line.strip())
+        return {"thumbnail": thumbnail, "cooked": body,
+                "markdown": markdownify(body, heading_style="ATX").strip(),
+                "download.status": "succeeded", "download.completed": now(),
+                "download.final_url": article["url"], "download.content_type": "application/rss+xml",
+                "download.error": None, "parse.status": "succeeded", "parse.completed": now()}
+
+
+def store_youtube(db, article, guard):
+    fields = YouTubeDownloader().fields(article)
+    return db.articles.update_one(guard, {"$set": fields, "$unset": {
+        "raw_html": "", "download.token": "", "download.lease_until": "",
+        "download.next_attempt": "", "parse.error": "", "parse.html": "", "parse.text": ""}})
+
+
 def downloader_for(url):
     host = urlsplit(url).hostname
+    if youtube_video_id(url):
+        return YouTubeDownloader()
     if host in BBC_HOSTS:
         return BBCDownloader()
     if host == "slashdot.org" or (host and host.endswith(".slashdot.org")):
@@ -154,6 +203,11 @@ def index_entries(source, db=None, *, dry_run=False):
                 db.articles.update_one({"url": url}, update, upsert=True)
             except DuplicateKeyError:
                 db.articles.update_one({"url": url}, update)
+            if youtube_video_id(url):
+                article = db.articles.find_one({"url": url}, {"url": 1, "summary": 1, "download": 1})
+                if article:
+                    store_youtube(db, article, {"_id": article["_id"], "download": article["download"],
+                        "summary": article.get("summary")})
         count += 1
         print(f"{'PREVIEW' if dry_run else 'INDEX'} {source.name} {url}")
     return count
@@ -690,6 +744,11 @@ def parse_html(raw, *, fallback_selector=None, base_url=None):
 def download_one(db, candidate, policy, session):
     token = uuid4().hex
     url = candidate["url"]
+    if youtube_video_id(url):
+        article = claim(db, candidate, now(), token)
+        if article is None:
+            return False
+        return bool(store_youtube(db, article, {"_id": article["_id"], "download.token": token}).matched_count)
     if not downloader_for(url).accept_url(url):
         # Skip queued media without claiming a site or counting a network attempt.
         db.articles.update_one({"_id": candidate["_id"], **eligible(now())},
@@ -754,6 +813,10 @@ def download_one(db, candidate, policy, session):
 def parse_article(db, article):
     """Regenerate derived fields atomically, without touching download state."""
     url = article["download"].get("final_url") or article["url"]
+    if youtube_video_id(article["url"]):
+        result = store_youtube(db, article, {"_id": article["_id"], "download": article["download"],
+                   "parse": article.get("parse", {"$exists": False})})
+        return "succeeded" if result.matched_count else "changed"
     adapter = downloader_for(url)
     try:
         if not adapter.accept_url(url):
@@ -799,7 +862,7 @@ def reparse(db, sources=None, *, dry_run=False, limit=None):
             status = "preview"
         else:
             article = db.articles.find_one({"_id": candidate["_id"], **query},
-                {"url": 1, "raw_html": 1, "download": 1, "parse": 1})
+                {"url": 1, "summary": 1, "raw_html": 1, "download": 1, "parse": 1})
             status = parse_article(db, article) if article is not None else "changed"
         counts[status] += 1
         print(f"REPARSE {status.upper()} {candidate['url']}", flush=True)

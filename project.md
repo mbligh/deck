@@ -191,3 +191,14 @@ Article preprocessing resolves HTML URL attributes (including image srcset candi
 Legacy article markup that separates prose with consecutive BR elements is normalized into paragraphs in inline-only flow containers, including old FONT wrappers. Single line breaks, image-only runs, inline links and formatting are retained; existing paragraphs and structured/block content are left untouched.
 
 Normalize lazy-loaded image placeholders using data-src/data-lazy-src/data-original, retaining real src attributes. For a unique semantic primary article, move a single leading figure into its explicitly marked article body when not already present. Require Trafilatura 2.4 or later for corrected nested inline link extraction.
+
+### YouTube video entries
+
+Recognized YouTube watch, shorts, live, embed and youtu.be video URLs use feed
+metadata rather than fetching the player page, regardless of which source
+contains the URL. Indexing generates cooked HTML and Markdown from the feed
+summary and a remote thumbnail URL, marks the entry available and removes any
+legacy raw HTML. The downloader handles already queued videos without network
+requests or site leases. Reparse can also convert legacy video records in place.
+Original links, source memberships and read state are preserved; thumbnails are
+not downloaded and no video is embedded.

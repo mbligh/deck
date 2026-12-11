@@ -449,3 +449,38 @@ class QueueTests(unittest.TestCase):
                 self.source.entries = [deck.Entry(self.source, "v", "Video", link=url)]
                 self.assertEqual(p.index_entries(self.source, self.db), 0)
 
+
+class YouTubeTests(unittest.TestCase):
+    def test_video_urls(self):
+        for url in ("https://www.youtube.com/watch?v=abcdefghijk",
+                    "https://youtu.be/abcdefghijk",
+                    "https://www.youtube.com/shorts/abcdefghijk",
+                    "https://www.youtube.com/live/abcdefghijk"):
+            self.assertEqual(p.youtube_video_id(url), "abcdefghijk")
+        for url in ("https://youtube.com.evil.test/watch?v=abcdefghijk",
+                    "https://youtube.com/channel/abcdefghijk",
+                    "https://youtube.com/watch?v=bad"):
+            self.assertIsNone(p.youtube_video_id(url))
+
+    def test_index_and_migrate_without_fetch(self):
+        db = mongomock.MongoClient(tz_aware=True).deck
+        source = deck.Source("Video", "https://example.com/feed")
+        url = "https://www.youtube.com/watch?v=abcdefghijk"
+        source.entries = [deck.Entry(source, "1", "Video", summary="Hello<br>World<script>bad()</script>", link=url)]
+        with patch.object(p, "fetch", side_effect=AssertionError("No fetch")):
+            p.index_entries(source, db)
+            row = db.articles.find_one()
+            self.assertEqual(row["download"]["status"], "succeeded")
+            self.assertIn("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg", row["cooked"])
+            self.assertIn("Hello", row["markdown"])
+            self.assertNotIn("bad()", row["cooked"])
+            self.assertNotIn("raw_html", row)
+            db.articles.update_one({}, {"$set": {"raw_html": b"old", "parse.status": "failed"}})
+            self.assertEqual(p.reparse(db)["succeeded"], 1)
+            row = db.articles.find_one()
+            self.assertNotIn("raw_html", row)
+            self.assertEqual(row["parse"]["status"], "succeeded")
+            self.assertEqual(row["sources"], ["Video"])
+            db.articles.update_one({}, {"$set": {"download.status": "pending", "download.next_attempt": p.EPOCH}})
+            self.assertTrue(p.download_one(db, row, p.SitePolicy(), Mock()))
+            self.assertEqual(db.sites.count_documents({}), 0)
