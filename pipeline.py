@@ -445,15 +445,22 @@ def reparse(db, sources=None, *, dry_run=False, limit=None):
     query = {"download.status": "succeeded", "raw_html": {"$type": "binData"}}
     if sources:
         query["sources"] = {"$in": sources}
-    projection = {"url": 1} if dry_run else {"url": 1, "raw_html": 1, "download": 1, "parse": 1}
-    cursor = db.articles.find(query, projection).sort([("inserted", 1), ("_id", 1)])
+    # Sort metadata only; large raw HTML documents exceed Atlas's sort memory cap.
+    stages = [{"$match": query}, {"$project": {"url": 1, "inserted": 1}},
+              {"$sort": {"inserted": 1, "_id": 1}}]
     if limit is not None:
-        cursor = cursor.limit(limit)
+        stages.append({"$limit": limit})
     counts = {"succeeded": 0, "failed": 0, "changed": 0, "preview": 0}
-    for article in cursor:
-        status = "preview" if dry_run else parse_article(db, article)
+    # Materialize only small metadata to avoid holding a cursor open during parsing.
+    for candidate in list(db.articles.aggregate(stages)):
+        if dry_run:
+            status = "preview"
+        else:
+            article = db.articles.find_one({"_id": candidate["_id"], **query},
+                {"url": 1, "raw_html": 1, "download": 1, "parse": 1})
+            status = parse_article(db, article) if article is not None else "changed"
         counts[status] += 1
-        print(f"REPARSE {status.upper()} {article['url']}", flush=True)
+        print(f"REPARSE {status.upper()} {candidate['url']}", flush=True)
     return counts
 
 

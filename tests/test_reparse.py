@@ -48,3 +48,14 @@ class ReparseTests(unittest.TestCase):
         with patch.object(pipeline.trafilatura, "extract", return_value="<p>New</p>"):
             self.assertEqual(pipeline.parse_article(self.db, before), "changed")
         self.assertNotIn("cooked", self.db.articles.find_one())
+
+    def test_reparse_sorts_metadata_before_fetch(self):
+        with patch.object(self.db.articles, "aggregate", wraps=self.db.articles.aggregate) as aggregate:
+            with patch.object(self.db.articles, "find_one", wraps=self.db.articles.find_one) as find:
+                counts = pipeline.reparse(self.db, dry_run=True, limit=1)
+                find.assert_not_called()
+        self.assertEqual(counts["preview"], 1)
+        stages = aggregate.call_args.args[0]
+        self.assertEqual(stages[1], {"$project": {"url": 1, "inserted": 1}})
+        self.assertEqual(stages[2], {"$sort": {"inserted": 1, "_id": 1}})
+        self.assertEqual(stages[3], {"$limit": 1})

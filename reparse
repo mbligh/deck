@@ -29,7 +29,7 @@ def main(argv=None):
         print("Reparse: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
         return int(bool(counts["failed"] or counts["changed"]))
     except Exception as exc:
-        print(f"Reparse failed: {type(exc).__name__}", file=sys.stderr)
+        print(f"Reparse failed: {type(exc).__name__} (code: {getattr(exc, 'code', None)})", file=sys.stderr)
         return 1
 
 
