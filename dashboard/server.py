@@ -123,7 +123,12 @@ class DashboardData:
         if not isinstance(name, str) or not name:
             raise ValueError("Invalid source name")
         with self.job_lock:
-            if action == "delete":
+            if action == "delete-folder":
+                members = [r["_id"] for r in self.db.subscriptions.find({"section": name}, {"_id": 1})]
+                if any(self.jobs.get(n, {}).get("status") in ("indexing", "downloading") for n in members):
+                    raise ValueError("Wait for current imports to finish before deleting this folder")
+                found = self.db.subscriptions.delete_many({"section": name, "_id": {"$in": members}}).deleted_count
+            elif action == "delete":
                 if self.jobs.get(name, {}).get("status") in ("indexing", "downloading"):
                     raise ValueError("Wait for the current import to finish before deleting")
                 result = self.db.subscriptions.delete_one({"_id": name})
@@ -270,7 +275,7 @@ class DashboardData:
                     self.read_state.set(name, seq, read)
             return self.sources()
 
-    def list(self, sources, offset):
+    def list(self, sources, offset, view_read=False):
         query = dict(VISIBLE_ARTICLES)
         if sources:
             query["sources"] = {"$in": sources}
@@ -278,6 +283,13 @@ class DashboardData:
         with self.read_lock:
             snapshot, states = self.read_state.snapshot()
             by_id = {row["_id"]: row for row in snapshot}
+            if not view_read:
+                selected = set(sources)
+                ids = [row["_id"] for row in reversed(snapshot)
+                       if (not selected or selected.intersection(row.get("sources", [])))
+                       and not self.read_state.is_read(row, states)]
+                query["_id"] = {"$in": ids[offset:offset + 101]}
+                offset = 0
         rows = list(self.articles.aggregate([
             {"$match": query},
             {"$project": PROJECTION},
@@ -372,7 +384,7 @@ def make_handler(data):
                     offset = int(params.get("offset", ["0"])[0])
                     if not 0 <= offset <= 100000:
                         raise ValueError("Invalid offset")
-                    return self.json(200, data.list(params.get("source", []), offset))
+                    return self.json(200, data.list(params.get("source", []), offset, params.get("view_read", ["0"])[0] == "1"))
                 if url.path.startswith("/api/articles/"):
                     result = data.detail(url.path.rsplit("/", 1)[1])
                     if result is not None:
@@ -406,3 +418,4 @@ def main(argv=None):
         print(f"Deck dashboard: {type(exc).__name__}", file=sys.stderr)
         return 1
     return 0
+

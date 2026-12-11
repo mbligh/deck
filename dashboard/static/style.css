@@ -60,3 +60,7 @@ a { color: #86b9eb; }
 .item.read .item-title { color: var(--muted); font-weight: 400; }
 .item.selected.read .item-title { color: #b7c7d6; }
 .read-toggle { padding: 0 3px; color: #86b9eb; text-decoration: underline; }
+
+#sources [hidden], #articles [hidden] { display: none !important; }
+.view-read { display: flex; align-items: center; gap: 5px; padding: 7px 9px; white-space: nowrap; cursor: pointer; }
+

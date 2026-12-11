@@ -124,6 +124,10 @@ class DashboardTest(unittest.TestCase):
                 req = Request(base + "/api/read", data=json.dumps({"id": str(self.id), "read": True}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
                 with urlopen(req) as response:
                     self.assertEqual(json.load(response)["total"], 0)
+                with urlopen(base + "/api/articles?source=BBC") as response:
+                    self.assertEqual(json.load(response)["articles"], [])
+                with urlopen(base + "/api/articles?source=BBC&view_read=1") as response:
+                    self.assertEqual(len(json.load(response)["articles"]), 1)
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base + "/api/articles?offset=-1")
                 self.assertEqual(error.exception.code, 400)
@@ -156,6 +160,20 @@ class DashboardTest(unittest.TestCase):
         late = self.db.articles.insert_one({"sources": ["BBC"], "time": datetime(2000, 1, 1), "download": {"status": "succeeded"}}).inserted_id
         self.assertFalse(self.data.detail(str(late))["read"])
         self.assertEqual(self.data.sources()["total"], 1)
+
+    def test_unread_filter_and_folder_delete(self):
+        self.data.change_read({"id": str(self.id), "read": True})
+        self.assertEqual(self.data.list([], 0, view_read=False)["articles"], [])
+        self.assertEqual(len(self.data.list([], 0, view_read=True)["articles"]), 1)
+        self.db.subscriptions.insert_one({"_id": "Other news", "format": "RSS", "urls": ["https://example.org/news"], "section": "News"})
+        self.data.jobs["Other news"] = {"status": "downloading"}
+        with self.assertRaises(ValueError):
+            self.data.change_source("News", "delete-folder")
+        self.data.jobs.clear()
+        self.data.change_source("News", "delete-folder")
+        self.assertEqual(self.db.subscriptions.count_documents({"section": "News"}), 0)
+        self.assertIsNotNone(self.db.subscriptions.find_one({"_id": "Slashdot"}))
+        self.assertIsNotNone(self.data.detail(str(self.id)))
 
     def test_read_ranges(self):
         from dashboard.read_state import change, contains
@@ -201,3 +219,4 @@ class DashboardTest(unittest.TestCase):
                 download.assert_called_once_with(self.db, ["New Feed"], limit=100)
         self.assertEqual(self.data.source_job("New Feed"),
                          {"status": "complete", "indexed": 3, "attempts": 3})
+

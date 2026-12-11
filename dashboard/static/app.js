@@ -25,14 +25,21 @@ function metadata(a) { return [a.sources.join(", "), dateLabel(a.date)].filter(B
 let filter = [], offset = 0, listVersion = 0, detailVersion = 0;
 let selectedSource, selectedItem;
 let readWrites = Promise.resolve();
+let viewRead = false;
+function updateVisibility() {
+    for (const b of sources.querySelectorAll(".source[data-feed]")) b.hidden = !viewRead && Number(b.querySelector(".count").textContent) === 0;
+    for (const folder of sources.querySelectorAll("details.feed-folder")) folder.hidden = !viewRead && !Array.from(folder.querySelectorAll(".source[data-feed]")).some(b => !b.hidden);
+}
+
 function applyCounts(data) {
     const counts = new Map(data.groups.flatMap(g => g.sources.map(s => [s.name, s.count])));
     for (const b of sources.querySelectorAll('.source')) {
         const count = b.querySelector('.count');
         if (!count) continue;
         if (!b.sourceNames.length) count.textContent = data.total;
-        else if (b.sourceNames.length === 1) count.textContent = counts.get(b.sourceNames[0]) ?? 0;
+        else if (b.hasAttribute("data-feed")) count.textContent = counts.get(b.sourceNames[0]) ?? 0;
     }
+    updateVisibility();
 }
 function writeRead(body) {
     const job = readWrites.then(async () => {
@@ -49,7 +56,7 @@ let sections = [], sourceMenu;
 function closeSourceMenu() { sourceMenu?.remove(); sourceMenu = null; }
 document.addEventListener('click', closeSourceMenu);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSourceMenu(); });
-function showSourceMenu(e, name, currentSection) {
+function showSourceMenu(e, name, currentSection, folderNames = null) {
     e.preventDefault();
     closeSourceMenu();
     const menu = element('div', null, 'source-menu');
@@ -63,6 +70,13 @@ function showSourceMenu(e, name, currentSection) {
             await loadSources(null, true);
         } catch (err) { window.alert(err.message); }
     }
+    const mark = element("button", "Mark all read");
+    mark.onclick = async () => {
+        if (!window.confirm("Mark all articles in " + name + " as read?")) return;
+        try { await writeRead({action: "all", sources: folderNames || [name]}); await loadList(); } catch (_) {}
+    };
+    menu.append(mark);
+    if (!folderNames) {
     menu.append(element('div', 'Move to section', 'meta'));
     for (const section of sections.filter(s => s !== currentSection)) {
         const b = element('button', section);
@@ -71,9 +85,11 @@ function showSourceMenu(e, name, currentSection) {
     }
     const create = element('button', 'New section…');
     create.onclick = () => { const name = window.prompt('Section name:'); if (name?.trim()) change('move', name.trim()); };
-    const del = element('button', 'Delete feed');
-    del.onclick = () => { if (window.confirm('Remove subscription to ' + name + '? Downloaded articles will be kept.')) change('delete'); };
-    menu.append(create, del);
+    menu.append(create);
+    }
+    const del = element('button', folderNames ? 'Delete folder' : 'Delete feed');
+    del.onclick = () => { if (window.confirm(folderNames ? 'Delete folder ' + name + ' and all its feeds? Downloaded articles will be kept.' : 'Remove subscription to ' + name + '? Downloaded articles will be kept.')) change(folderNames ? 'delete-folder' : 'delete'); };
+    menu.append(del);
     document.body.append(menu);
     menu.style.left = Math.max(0, Math.min(e.clientX, innerWidth - menu.offsetWidth)) + 'px';
     menu.style.top = Math.max(0, Math.min(e.clientY, innerHeight - menu.offsetHeight)) + 'px';
@@ -182,7 +198,18 @@ function addSourceControl() {
         if (!window.confirm("Mark all currently downloaded articles in this section as read?")) return;
         try { await writeRead({action: "all", sources: [...filter]}); await loadList(); } catch (_) {}
     };
-    options.append(importButton, exportLink, markAll);
+    const viewLabel = element("label", null, "view-read");
+    const viewBox = element("input");
+    viewBox.type = "checkbox";
+    viewBox.checked = viewRead;
+    viewBox.onchange = async () => {
+        viewRead = viewBox.checked;
+        updateVisibility();
+        await readWrites;
+        await loadList();
+    };
+    viewLabel.append(viewBox, document.createTextNode("View Read"));
+    options.append(viewLabel, importButton, exportLink, markAll);
     menu.append(toggle, options);
     toolbar.append(button, menu, input);
     box.append(toolbar);
@@ -199,20 +226,26 @@ async function loadSources(selectName = null, reload = false) {
         sources.replaceChildren(control, all);
         let preferred = all;
         for (const group of data.groups) {
-            const folder = element("details");
+            const folder = element("details", null, "feed-folder");
             folder.open = true;
-            folder.append(element("summary", group.name));
+            const summary = element("summary", group.name);
+            const names = group.sources.map(s => s.name);
+            summary.oncontextmenu = e => showSourceMenu(e, group.name, null, names);
+            folder.append(summary);
             const groupButton = sourceButton("All " + group.name.toLowerCase(), "", group.sources.map(s => s.name));
+            groupButton.oncontextmenu = e => showSourceMenu(e, group.name, null, names);
             folder.append(groupButton);
             if (!selectName && JSON.stringify(groupButton.sourceNames) === JSON.stringify(previous)) preferred = groupButton;
             for (const s of group.sources) {
                 const b = sourceButton(s.name, s.count, [s.name]);
+                b.dataset.feed = "";
                 b.oncontextmenu = e => showSourceMenu(e, s.name, group.name);
                 folder.append(b);
                 if (s.name === selectName || (!selectName && previous.length === 1 && previous[0] === s.name)) preferred = b;
             }
             sources.append(folder);
         }
+        updateVisibility();
         if (selectName || reload || !selectedSource) preferred.click();
         else {
             selectedSource = preferred;
@@ -236,7 +269,9 @@ async function loadList(append = false) {
         articles.scrollTop = 0;
     }
     const version = listVersion;
-    const query = new URLSearchParams({offset: String(offset)});
+    await readWrites;
+    if (version !== listVersion) return;
+    const query = new URLSearchParams({offset: String(offset), view_read: viewRead ? "1" : "0"});
     for (const name of filter) query.append("source", name);
     try {
         const data = await api("/api/articles?" + query);
@@ -306,7 +341,11 @@ async function loadDetail(id, mark = false) {
                 isRead = value;
                 toggle.textContent = value ? "Mark unread" : "Mark read";
                 for (const item of articles.querySelectorAll(".item")) {
-                    if (item.articleId === id) item.classList.toggle("read", value);
+                    if (item.articleId === id) {
+                        if (!viewRead && item.hidden !== value) offset = Math.max(0, offset + (value ? -1 : 1));
+                        item.classList.toggle("read", value);
+                        item.hidden = !viewRead && value;
+                    }
                 }
             } catch (_) {} finally { toggle.disabled = false; }
         }
@@ -335,10 +374,13 @@ document.addEventListener("keydown", async e => {
     const items = Array.from(articles.querySelectorAll(".item"));
     if (!items.length) return;
     const index = items.indexOf(selectedItem);
-    const next = items[index < 0 ? 0 : index + (e.key === "ArrowDown" ? 1 : -1)];
+    const direction = e.key === "ArrowDown" ? 1 : -1;
+    let nextIndex = index < 0 ? 0 : index + direction;
+    while (items[nextIndex]?.hidden) nextIndex += direction;
+    const next = items[nextIndex];
     const select = item => {
         item.click();
-        item.scrollIntoView({block: "nearest", inline: "nearest"});
+        if (!item.hidden) item.scrollIntoView({block: "nearest", inline: "nearest"});
     };
     if (next) {
         select(next);
@@ -387,3 +429,4 @@ for (const splitter of document.querySelectorAll(".split")) {
     });
 }
 loadSources();
+
