@@ -10,7 +10,7 @@ import pipeline
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sources", nargs="*")
-    parser.add_argument("--source", action="append", default=[], choices=deck.source_lookup)
+    parser.add_argument("--source", action="append", default=[])
     parser.add_argument("--all", action="store_true", help="Reparse every downloaded article")
     parser.add_argument("--dry-run", action="store_true", help="List matching articles without writing")
     parser.add_argument("--limit", type=int, help="Maximum number of articles to process")
@@ -18,13 +18,13 @@ def main(argv=None):
     sources = list(dict.fromkeys(args.sources + args.source))
     if args.all == bool(sources):
         parser.error("Specify sources or --all, not both")
-    if set(sources) - deck.source_lookup.keys():
-        parser.error("Unknown source")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
     try:
         db = deck.get_database()
         db.command("ping")
+        if set(sources) - {source.name for source in deck.configured_sources(db)}:
+            parser.error("Unknown source")
         counts = pipeline.reparse(db, sources, dry_run=args.dry_run, limit=args.limit)
         print("Reparse: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
         return int(bool(counts["failed"] or counts["changed"]))

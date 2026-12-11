@@ -416,3 +416,13 @@ def load_sources(path=None):
 
 sources = load_sources()
 source_lookup = {source.name: source for source in sources}
+
+
+def configured_sources(db):
+    """Static subscriptions plus runtime RSS subscriptions stored in Atlas."""
+    result = load_sources()
+    names = {s.name for s in result}
+    for row in db.rss_sources.find().sort("_id", 1):
+        if row["_id"] not in names:
+            result.append(SourceRSS(row["_id"], [row["url"]]))
+    return result

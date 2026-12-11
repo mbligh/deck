@@ -1,17 +1,20 @@
-"""Read-only Deck reader. No database writes or external server-side fetches."""
+"""Deck reader and trusted-LAN RSS subscription manager."""
 import argparse
 import datetime
 import html
 import json
 import sys
+import threading
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 from bson import ObjectId
 from bs4 import BeautifulSoup, NavigableString, Tag, Comment
-from pymongo.errors import PyMongoError
+from pymongo.errors import PyMongoError, DuplicateKeyError
 import deck
+import pipeline
 
 STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
@@ -92,12 +95,15 @@ def article_meta(row):
 
 class DashboardData:
     def __init__(self, db):
+        self.db = db
         self.articles = db.articles
+        self.jobs = {}
+        self.job_lock = threading.Lock()
 
     def sources(self):
         counts = {r["_id"]: r["count"] for r in self.articles.aggregate([
             {"$unwind": "$sources"}, {"$group": {"_id": "$sources", "count": {"$sum": 1}}}])}
-        names = set(deck.source_lookup) | set(counts)
+        names = {s.name for s in deck.configured_sources(self.db)} | set(counts)
         groups = []
         for group, members in GROUPS.items():
             included = sorted(names.intersection(members))
@@ -107,6 +113,46 @@ class DashboardData:
         if names:
             groups.append({"name": "Other sources", "sources": [{"name": n, "count": counts.get(n, 0)} for n in sorted(names)]})
         return {"total": self.articles.count_documents({}), "groups": groups}
+
+    def add_source(self, name, url):
+        if not isinstance(url, str) or len(url) > 2048 or not safe_url(url.strip()):
+            raise ValueError("Enter a valid HTTP(S) RSS URL")
+        url = pipeline.normalize_url(url)
+        if not isinstance(name, str):
+            raise ValueError("Invalid source name")
+        name = name.strip() or re.sub(r"[^\w -]", " ", urlsplit(url).hostname).strip()
+        if not name or len(name) > 100 or any(ord(c) < 32 for c in name):
+            raise ValueError("Invalid source name")
+        source = deck.SourceRSS(name, [url])
+        with self.job_lock:
+            configured = deck.configured_sources(self.db)
+            if any(s.name.casefold() == name.casefold() or
+                   any(pipeline.normalize_url(u) == url for u in s.urls) for s in configured):
+                raise ValueError("Source name or URL already exists")
+            self.db.rss_sources.create_index("url", unique=True)
+            try:
+                self.db.rss_sources.insert_one({"_id": name, "url": url})
+            except DuplicateKeyError:
+                raise ValueError("Source name or URL already exists") from None
+            self.jobs[name] = {"status": "indexing"}
+        def work():
+            try:
+                indexed = source.update(db=self.db)
+                with self.job_lock:
+                    self.jobs[name] = {"status": "downloading", "indexed": indexed}
+                attempts = pipeline.download(self.db, [name], limit=100)
+                with self.job_lock:
+                    self.jobs[name] = {"status": "complete", "indexed": indexed, "attempts": attempts}
+            except Exception as exc:
+                print("RSS import failed:", name, type(exc).__name__, file=sys.stderr)
+                with self.job_lock:
+                    self.jobs[name] = {"status": "failed", "error": "Import failed; source saved for scheduled retry"}
+        threading.Thread(target=work, daemon=True).start()
+        return {"name": name, "status": "indexing"}
+
+    def source_job(self, name):
+        with self.job_lock:
+            return dict(self.jobs.get(name, {"status": "unknown"}))
 
     def list(self, sources, offset):
         query = {"sources": {"$in": sources}} if sources else {}
@@ -152,6 +198,27 @@ def make_handler(data):
         def json(self, status, value):
             self.respond(status, json.dumps(value, ensure_ascii=False).encode())
 
+        def do_POST(self):
+            if self.path != "/api/sources":
+                return self.json(404, {"error": "Not found"})
+            # JSON-only same-origin requests; reject cross-site browser writes.
+            if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+                return self.json(403, {"error": "Same-origin request required"})
+            if self.headers.get_content_type() != "application/json":
+                return self.json(415, {"error": "JSON required"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 8192:
+                    raise ValueError("Invalid request size")
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict):
+                    raise ValueError("Invalid request")
+                return self.json(202, data.add_source(body.get("name", ""), body.get("url")))
+            except (ValueError, UnicodeError) as exc:
+                return self.json(400, {"error": str(exc)})
+            except PyMongoError:
+                return self.json(503, {"error": "Database unavailable"})
+
         def do_GET(self):
             try:
                 url = urlsplit(self.path)
@@ -160,6 +227,8 @@ def make_handler(data):
                     return self.respond(200, (STATIC / filename).read_bytes(), mime)
                 if url.path == "/api/sources":
                     return self.json(200, data.sources())
+                if url.path == "/api/source-job":
+                    return self.json(200, data.source_job(parse_qs(url.query).get("name", [""])[0]))
                 if url.path == "/api/articles":
                     params = parse_qs(url.query, max_num_fields=100)
                     offset = int(params.get("offset", ["0"])[0])

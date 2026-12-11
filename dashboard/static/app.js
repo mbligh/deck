@@ -36,20 +36,74 @@ function sourceButton(label, count, names) {
     };
     return b;
 }
-async function loadSources() {
+let adding = false;
+function addSourceControl() {
+    const box = element("div", null, "add-source");
+    const button = element("button", "+", "source-add-button");
+    button.title = "Add RSS source";
+    button.setAttribute("aria-label", "Add RSS source");
+    button.onclick = () => {
+        if (adding) return;
+        const url = window.prompt("RSS or Atom feed URL:");
+        if (!url || !url.trim()) return;
+        const name = window.prompt("Source name (optional):", "");
+        if (name === null) return;
+        adding = true;
+        button.disabled = true;
+        const status = element("div", "Adding source…", "meta");
+        box.append(status);
+        (async () => {
+            try {
+                const response = await fetch("/api/sources", {
+                    method: "POST", headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({url: url.trim(), name})
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || "HTTP " + response.status);
+                status.textContent = "Indexing " + result.name + "…";
+                while (true) {
+                    await new Promise(resolve => setTimeout(resolve, 1500));
+                    const job = await api("/api/source-job?name=" + encodeURIComponent(result.name));
+                    if (job.status === "indexing" || job.status === "downloading") {
+                        status.textContent = job.status === "indexing" ? "Indexing…" : "Downloading (" + job.indexed + " indexed)…";
+                        continue;
+                    }
+                    adding = false;
+                    await loadSources(result.name);
+                    if (job.status === "failed") window.alert(job.error);
+                    else if (job.status === "unknown") window.alert("Source saved; import status unavailable.");
+                    break;
+                }
+            } catch (err) {
+                status.textContent = err.message;
+            } finally {
+                adding = false;
+                button.disabled = false;
+            }
+        })();
+    };
+    box.append(button);
+    return box;
+}
+async function loadSources(selectName = null) {
     try {
         const data = await api("/api/sources");
         const all = sourceButton("All articles", data.total, []);
-        sources.replaceChildren(all);
+        sources.replaceChildren(addSourceControl(), all);
+        let preferred = all;
         for (const group of data.groups) {
             const folder = element("details");
             folder.open = true;
             folder.append(element("summary", group.name));
             folder.append(sourceButton("All " + group.name.toLowerCase(), "", group.sources.map(s => s.name)));
-            for (const s of group.sources) folder.append(sourceButton(s.name, s.count, [s.name]));
+            for (const s of group.sources) {
+                const b = sourceButton(s.name, s.count, [s.name]);
+                folder.append(b);
+                if (s.name === selectName) preferred = b;
+            }
             sources.append(folder);
         }
-        all.click();
+        preferred.click();
     } catch (err) {
         message(sources, "Cannot load sources: " + err.message);
         loadList();

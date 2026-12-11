@@ -97,3 +97,28 @@ class DashboardTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_add_source_persistent_and_duplicate(self):
+        from unittest.mock import patch
+        import deck
+        with patch("dashboard.server.threading.Thread") as thread:
+            result = self.data.add_source("Example Feed", "https://example.org/rss")
+            thread.return_value.start.assert_called_once()
+        self.assertEqual(result["name"], "Example Feed")
+        self.assertIn("Example Feed", [s.name for s in deck.configured_sources(self.db)])
+        with self.assertRaises(ValueError):
+            self.data.add_source("Other", "https://example.org/rss")
+        with self.assertRaises(ValueError):
+            self.data.add_source("Bad", "file:///etc/passwd")
+
+    def test_source_import_job(self):
+        from unittest.mock import patch
+        with patch("deck.SourceRSS.update", return_value=3) as index:
+            with patch("dashboard.server.pipeline.download", return_value=3) as download:
+                with patch("dashboard.server.threading.Thread") as thread:
+                    self.data.add_source("New Feed", "https://example.org/feed")
+                    thread.call_args.kwargs["target"]()
+                index.assert_called_once_with(db=self.db)
+                download.assert_called_once_with(self.db, ["New Feed"], limit=100)
+        self.assertEqual(self.data.source_job("New Feed"),
+                         {"status": "complete", "indexed": 3, "attempts": 3})

@@ -40,3 +40,7 @@ a { color: #86b9eb; }
 .content table { display: block; overflow-x: auto; border-collapse: collapse; max-width: 100%; }
 .content td,.content th { border: 1px solid var(--edge); padding: 4px 7px; }
 @media (max-width: 700px) { #deck { --left: 145px; --middle: 225px; } .reader-inner { padding: 8px; } }
+
+.add-source { padding: 2px 7px; border-bottom: 1px solid var(--edge); }
+.source-add-button { font-size: 20px; line-height: 24px; width: 28px; text-align: center; color: #a6c9e8; }
+.source-add-button:disabled { opacity: .5; cursor: default; }

@@ -152,3 +152,7 @@ Generic recommendation cleanup recognizes heading prefixes (including More from 
 The generic trailing recommendation headings also include “You may also be interested in:”.
 
 BBC iPlayer URLs (`/iplayer` and `/iplayer/…`) are excluded by the BBC downloader adapter, including discovery, fetching and reparsing of existing records.
+
+## Runtime RSS subscriptions
+
+The dashboard + button accepts a feed URL and optional source name, saves it in Atlas collection rss_sources, then indexes and downloads up to 100 articles in a background thread. Subsequent index/run/download/reparse commands recognize saved sources; scheduled runs handle remaining or retryable work. Static metadata/sources remains unchanged. Index dry-run now reads Atlas to discover dynamic subscriptions. Import errors leave the subscription saved for subsequent scheduled attempts. The dashboard is unauthenticated and now permits subscription writes and server-side retrieval of user-supplied feeds; use only on a trusted LAN, never expose it publicly. Same-origin JSON POSTs are required.
