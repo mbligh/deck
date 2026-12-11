@@ -243,6 +243,10 @@ figures within the article body to image and caption paragraphs before
 extraction. This preserves inline placement and credits without importing
 video players, multi-image galleries or surrounding recommendations.
 
+Wired indexing rejects URL paths ending in `-coupon(s)`, `-promo-code(s)`,
+`-coupon-code(s)` or `-discount-code(s)`, ignoring the trailing slash, query
+parameters and case. Other Wired articles and other websites are unaffected.
+
 Numbered XKCD comic pages use a dedicated parser instead of prose extraction.
 It retains the single image inside the unique comic container and renders the
 image's hover text as a caption in cooked HTML and Markdown. Image URLs are

@@ -111,6 +111,10 @@ class GuardianDownloader(Downloader):
 
 
 class WiredDownloader(Downloader):
+    def accept_url(self, url):
+        path = urlsplit(url).path.rstrip("/")
+        return not re.search(r"-(?:coupons?|(?:promo|coupon|discount)-codes?)$", path, re.IGNORECASE)
+
     def parse_html(self, raw, *, base_url=None):
         return parse_html(raw, lead_figure_selector='[data-testid="ContentHeaderLeadAsset"]',
                           inline_figure_selector=".article__body figure.asset-embed",

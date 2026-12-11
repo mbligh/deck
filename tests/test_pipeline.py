@@ -606,6 +606,23 @@ class XKCDTests(unittest.TestCase):
 
 
 class WiredTests(unittest.TestCase):
+    def test_coupon_and_discount_stories_excluded_at_indexing(self):
+        db = mongomock.MongoClient().deck
+        source = deck.Source("Mixed", "https://example.com")
+        excluded = [f"https://www.wired.com/story/example-{suffix}/?ref=feed"
+                    for suffix in ("coupon", "coupons", "promo-code", "promo-codes",
+                                   "coupon-code", "coupon-codes", "discount-code", "discount-codes")]
+        excluded.append("https://wired.com/story/example-COUPON")
+        retained = ["https://www.wired.com/story/promo-code-fraud/",
+                    "https://www.wired.com/story/finding-coupons-online/",
+                    "https://www.wired.com/story/example-coupon-review/",
+                    "https://example.com/story/example-coupon/",
+                    "https://wired.com.evil.test/story/example-promo-code/"]
+        source.entries = [deck.Entry(source, str(i), "Title", link=url)
+                          for i, url in enumerate(excluded + retained)]
+        self.assertEqual(p.index_entries(source, db), len(retained))
+        self.assertEqual({row["url"] for row in db.articles.find()}, set(retained))
+
     def test_responsive_header_and_inline_photos(self):
         prose = ("This is a substantial article about electric vehicles and their designs, "
                  "with information on manufacturers, engineering and industry developments. ") * 4
