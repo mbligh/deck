@@ -209,3 +209,9 @@ class QueueTests(unittest.TestCase):
             '<p>Main prose</p><graphic src="/photo.png" alt="A banner at a protest"/>',
         ):
             self.assertEqual(p.remove_related_sections(body), body)
+
+    def test_also_interested_heading(self):
+        body = '<p>Main prose</p><h2>You may also be interested in:</h2><ul><li><a href="/a">Other article</a></li></ul>'
+        self.assertEqual(p.remove_related_sections(body), "<p>Main prose</p>")
+        body += '<h2>Conclusion</h2><p>Substantive prose.</p>'
+        self.assertEqual(p.remove_related_sections(body), body)

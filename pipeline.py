@@ -301,6 +301,7 @@ RELATED_HEADINGS = {
     "related topics", "related articles", "related stories", "related news",
     "recommended reading", "more on this story", "you may also like",
     "further reading", "related coverage", "recommended for you", "you might also like",
+    "you may also be interested in",
 }
 
 
