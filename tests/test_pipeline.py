@@ -526,3 +526,32 @@ class WrappedImageTests(unittest.TestCase):
         original = str(soup)
         p.normalize_wrapped_images(soup.article)
         self.assertEqual(str(soup), original)
+
+class LeadFigureTests(unittest.TestCase):
+    def test_guardian_lead_photo_and_caption(self):
+        prose = ("This is a substantial article with instructions and a description. "
+                 "The text is long enough to identify the primary article. ") * 4
+        raw = f"""<main><article>
+          <div data-gu-name="media"><figure><div><picture>
+            <source srcset="/large.jpg"><img src="/photo.jpg" alt="Dessert">
+          </picture><figcaption>Photograph: Example</figcaption></div>
+          <figcaption>Photograph: Example</figcaption></figure></div>
+          <div data-gu-name="body"><p>{prose}</p></div>
+          </article><aside><img src="/sidebar.jpg"></aside></main>"""
+        adapter = p.downloader_for("https://www.theguardian.com/food/example")
+        self.assertIsInstance(adapter, p.GuardianDownloader)
+        with patch.object(p.trafilatura, "extract", return_value="<html><body><p>Recipe text</p></body></html>"):
+            result = adapter.parse_html(raw, base_url="https://www.theguardian.com/food/example")
+        self.assertIn("https://www.theguardian.com/photo.jpg", result["cooked"])
+        self.assertIn("https://www.theguardian.com/photo.jpg", result["markdown"])
+        self.assertEqual(result["cooked"].count("Photograph: Example"), 1)
+        self.assertNotIn("sidebar.jpg", result["cooked"])
+        self.assertIn("Recipe text", result["cooked"])
+
+    def test_lead_figure_no_duplicate_or_ambiguous_selection(self):
+        soup = p.BeautifulSoup('<article><figure><img src="https://example.com/a.jpg?w=400">'
+                              '</figure></article>', "html.parser")
+        cooked = '<p>Text</p><img src="https://example.com/a.jpg?w=800">'
+        self.assertEqual(p.restore_lead_figure(cooked, soup.article, "figure"), cooked)
+        soup.article.append(p.BeautifulSoup('<figure><img src="https://example.com/b.jpg"></figure>', "html.parser"))
+        self.assertEqual(p.restore_lead_figure("<p>Text</p>", soup.article, "figure"), "<p>Text</p>")

@@ -228,3 +228,10 @@ nested layout wrappers are normalized to a paragraph containing the original
 image (and its link if present). This keeps otherwise discarded article photos
 in their original order without importing surrounding banners or galleries.
 Captioned figures and multi-image figures are unaffected.
+
+The Guardian puts its lead photograph in an explicitly marked media block
+outside the prose selected by Trafilatura. The Guardian adapter identifies
+that figure within the primary article; a reusable post-extraction helper
+restores a unique single photograph and its unambiguous caption/credit when
+missing. Existing images, ambiguous figures and unrelated page media are not
+duplicated or imported.

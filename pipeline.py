@@ -104,6 +104,12 @@ class RegisterDownloader(Downloader):
         return parse_html(raw, fallback_selector="main article .bodytext", base_url=base_url)
 
 
+class GuardianDownloader(Downloader):
+    def parse_html(self, raw, *, base_url=None):
+        return parse_html(raw, lead_figure_selector='[data-gu-name="media"] figure',
+                          base_url=base_url)
+
+
 def youtube_video_id(url):
     """Recognize video URLs, not arbitrary YouTube pages or lookalike hosts."""
     p = urlsplit(url)
@@ -161,6 +167,8 @@ def downloader_for(url):
         return BBCDownloader()
     if host == "slashdot.org" or (host and host.endswith(".slashdot.org")):
         return SlashdotDownloader()
+    if host in ("theguardian.com", "www.theguardian.com"):
+        return GuardianDownloader()
     if host in ("bloomberg.com", "www.bloomberg.com"):
         return BloombergDownloader()
     if host in ("theregister.com", "www.theregister.com", "theregister.co.uk", "www.theregister.co.uk"):
@@ -728,7 +736,50 @@ def normalize_wrapped_images(article):
         figure.replace_with(paragraph)
 
 
-def parse_html(raw, *, fallback_selector=None, base_url=None):
+def restore_lead_figure(cooked, article, selector):
+    """Recover an explicitly identified lead photograph, not arbitrary images."""
+    figures = article.select(selector)
+    if len(figures) != 1:
+        return cooked
+    images = figures[0].find_all("img")
+    if len(images) != 1:
+        return cooked
+    image = images[0]
+    src = image.get("src", "")
+    try:
+        parts = urlsplit(src)
+    except ValueError:
+        return cooked
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return cooked
+    soup = BeautifulSoup(cooked, "html.parser")
+    # Different responsive variants of the same photograph can have different
+    # query parameters. Do not duplicate a photo already retained by extraction.
+    for existing in soup.find_all(["img", "graphic"]):
+        try:
+            other = urlsplit(existing.get("src", ""))
+        except ValueError:
+            continue
+        if (parts.netloc, parts.path) == (other.netloc, other.path):
+            return cooked
+    figure = soup.new_tag("figure")
+    photo = soup.new_tag("img", attrs={"src": src, "alt": image.get("alt", "")})
+    figure.append(photo)
+    # Publishers may duplicate a caption for desktop/mobile. Retain one copy
+    # only when all non-empty captions agree, including the photograph credit.
+    captions = {" ".join(c.get_text(" ", strip=True).split())
+                for c in figures[0].find_all("figcaption")}
+    captions.discard("")
+    if len(captions) == 1:
+        caption = soup.new_tag("figcaption")
+        caption.string = captions.pop()
+        figure.append(caption)
+    container = soup.body or soup
+    container.insert(0, figure)
+    return str(soup)
+
+
+def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None, base_url=None):
     # Remove common interactive and visually hidden elements before extraction.
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
@@ -760,6 +811,8 @@ def parse_html(raw, *, fallback_selector=None, base_url=None):
     if not cooked:
         raise ValueError("No article extracted")
     cooked = remove_related_sections(cooked)
+    if candidate is not None and lead_figure_selector:
+        cooked = restore_lead_figure(cooked, candidate, lead_figure_selector)
     markdown = markdownify(cooked, heading_style="ATX").strip()
     if not markdown:
         raise ValueError("No Markdown extracted")
