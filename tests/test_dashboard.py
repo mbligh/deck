@@ -30,6 +30,18 @@ class DashboardTest(unittest.TestCase):
         self.assertNotIn("raw_html", row)
         self.assertNotIn("cooked", row)
 
+    def test_list_projects_before_sort(self):
+        from unittest.mock import patch
+        with patch.object(self.data.articles, "aggregate", wraps=self.data.articles.aggregate) as aggregate:
+            self.data.list(["BBC"], 0)
+        stages = aggregate.call_args.args[0]
+        self.assertEqual(list(stages[1]), ["$project"])
+        self.assertNotIn("raw_html", stages[1]["$project"])
+        self.assertNotIn("cooked", stages[1]["$project"])
+        self.assertEqual(list(stages[2]), ["$sort"])
+        self.assertEqual(stages[3], {"$skip": 0})
+        self.assertEqual(stages[4], {"$limit": 101})
+
     def test_detail_and_legacy(self):
         row = self.data.detail(str(self.id))
         self.assertIn('href="https://example.org/b"', row["html"])

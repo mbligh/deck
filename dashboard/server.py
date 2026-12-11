@@ -109,8 +109,14 @@ class DashboardData:
 
     def list(self, sources, offset):
         query = {"sources": {"$in": sources}} if sources else {}
-        rows = list(self.articles.find(query, PROJECTION).sort(
-            [("time", -1), ("inserted", -1), ("_id", -1)]).skip(offset).limit(101))
+        # Project before sorting: raw/cooked HTML can exceed Atlas's sort memory cap.
+        rows = list(self.articles.aggregate([
+            {"$match": query},
+            {"$project": PROJECTION},
+            {"$sort": {"time": -1, "inserted": -1, "_id": -1}},
+            {"$skip": offset},
+            {"$limit": 101},
+        ]))
         return {"articles": [article_meta(r) for r in rows[:100]], "more": len(rows) > 100}
 
     def detail(self, identifier):
@@ -167,7 +173,8 @@ def make_handler(data):
             except ValueError:
                 return self.json(400, {"error": "Invalid request"})
             except PyMongoError as exc:
-                print("Dashboard database error:", type(exc).__name__, file=sys.stderr)
+                print("Dashboard database error:", type(exc).__name__,
+                      "code:", getattr(exc, "code", None), file=sys.stderr)
                 return self.json(503, {"error": "Database unavailable"})
     return Handler
 
