@@ -162,3 +162,5 @@ New RSS sources appear in the sidebar immediately after saving, with counts refr
 The dashboard lists and counts only successfully downloaded articles (including downloaded articles whose extraction failed); queued and failed downloads remain in Atlas for normal processing. All sources remove elements with the visually-hidden CSS class before Trafilatura, avoiding stray accessibility labels such as BBC's Published marker while retaining visible timestamps for extraction. Existing articles can be reparsed from stored HTML.
 
 The dashboard tab uses a transparent SVG favicon depicting three red mixer sliders, served as a local static asset.
+
+Default pane widths are one-sixth for sources, one-third for the article list and one-half for the reader, excluding divider widths. Minimum widths and manual divider resizing are retained.

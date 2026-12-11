@@ -1,7 +1,7 @@
 :root { color-scheme: dark; font: 13px/1.4 system-ui, sans-serif; background: #151719; color: #d5d9de; --edge: #34383e; --muted: #969da7; --selected: #263c50; }
 * { box-sizing: border-box; }
 body { margin: 0; overflow: hidden; }
-#deck { display: grid; grid-template-columns: var(--left, 200px) 5px var(--middle, 340px) 5px minmax(240px,1fr); height: 100vh; height: 100dvh; width: 100%; overflow-x: auto; }
+#deck { display: grid; grid-template-columns: minmax(110px, var(--left, calc((100% - 10px) / 6))) 5px minmax(160px, var(--middle, calc((100% - 10px) / 3))) 5px minmax(240px,1fr); height: 100vh; height: 100dvh; width: 100%; overflow-x: auto; }
 #sources,#articles,#reader { min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; }
 #sources { background: #1b1e22; }
 #articles { background: #202328; }
@@ -39,7 +39,7 @@ a { color: #86b9eb; }
 .content pre { overflow: auto; white-space: pre-wrap; background: #23272b; padding: 8px; }
 .content table { display: block; overflow-x: auto; border-collapse: collapse; max-width: 100%; }
 .content td,.content th { border: 1px solid var(--edge); padding: 4px 7px; }
-@media (max-width: 700px) { #deck { --left: 145px; --middle: 225px; } .reader-inner { padding: 8px; } }
+@media (max-width: 700px) { .reader-inner { padding: 8px; } }
 
 .add-source { padding: 2px 7px; border-bottom: 1px solid var(--edge); }
 .source-add-button { font-size: 20px; line-height: 24px; width: 28px; text-align: center; color: #a6c9e8; }
