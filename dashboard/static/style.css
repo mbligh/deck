@@ -33,6 +33,7 @@ a { color: #86b9eb; }
 .content h1,.content h2,.content h3,.content h4 { font-family: system-ui,sans-serif; line-height: 1.25; margin: .8em 0 .35em; }
 .content h1 { font-size: 22px; } .content h2 { font-size: 19px; } .content h3 { font-size: 17px; }
 .content img { display: block; max-width: 100%; height: auto; }
+.content .image-unavailable { display: block; margin: .3em 0; padding: 5px 8px; border: 1px dashed var(--edge); color: var(--muted); font: 13px/1.4 system-ui, sans-serif; overflow-wrap: anywhere; }
 .content figure { margin: 8px 0; }
 .content figcaption { color: var(--muted); font-size: 12px; }
 .content blockquote { margin: .6em 0; padding-left: 12px; border-left: 3px solid var(--edge); }

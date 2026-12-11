@@ -381,6 +381,36 @@ async function loadList(append = false, markFirst = false) {
         if (version === listVersion) loadingList = false;
     }
 }
+function imageUnavailable(image) {
+    const placeholder = element("span", null, "image-unavailable");
+    const src = image.currentSrc || image.src;
+    const alt = image.alt.trim();
+    placeholder.append(document.createTextNode("Image unavailable" + (alt ? ": " + alt : "")));
+    if (image.closest("a")) {
+        // Preserve an existing image link without nesting another anchor.
+        placeholder.append(document.createTextNode(" — open link ↗"));
+    } else if (src) {
+        const link = element("a", "open image ↗");
+        link.href = src;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        placeholder.append(document.createTextNode(" — "), link);
+    }
+    placeholder.title = src;
+    image.replaceWith(placeholder);
+}
+function observeArticleImages(content) {
+    // Image error events do not bubble. Capture them before inserting HTML.
+    content.addEventListener("error", e => {
+        if (e.target.tagName === "IMG" && content.contains(e.target)) imageUnavailable(e.target);
+    }, true);
+}
+function checkArticleImages(content) {
+    // Cached failures may already be complete when the article is attached.
+    for (const image of content.querySelectorAll("img")) {
+        if (image.complete && image.naturalWidth === 0) imageUnavailable(image);
+    }
+}
 async function loadDetail(id, mark = false) {
     const version = ++detailVersion;
     message(reader, "Loading article…");
@@ -417,6 +447,7 @@ async function loadDetail(id, mark = false) {
         meta.append(document.createTextNode(" · "), toggle);
         page.append(meta);
         const content = element("div", null, "content");
+        observeArticleImages(content);
         if (a.html) content.innerHTML = a.html; // Server reconstructs allowlisted HTML.
         else {
             if (a.summary) content.append(element("p", a.summary));
@@ -424,6 +455,7 @@ async function loadDetail(id, mark = false) {
         }
         page.append(content);
         reader.replaceChildren(page);
+        checkArticleImages(content);
         if (mark && !isRead) setRead(true);
     } catch (err) {
         if (version === detailVersion) message(reader, "Cannot load article: " + err.message);
