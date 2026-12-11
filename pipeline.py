@@ -8,6 +8,7 @@ import json
 import time
 import subprocess
 import tempfile
+import sys
 
 from bs4 import BeautifulSoup
 from pymongo import ReturnDocument
@@ -68,7 +69,7 @@ class Downloader:
 
 class BBCDownloader(Downloader):
     def accept_url(self, url):
-        return not urlsplit(url).path.startswith(("/sounds/", "/audio/", "/programmes/"))
+        return not urlsplit(url).path.startswith(("/sounds/", "/audio/", "/programmes/", "/news/videos/"))
 
 
 class BloombergDownloader(Downloader):
@@ -419,10 +420,16 @@ def download_one(db, candidate, policy, session):
 
 def parse_article(db, article):
     """Regenerate derived fields atomically, without touching download state."""
+    url = article["download"].get("final_url") or article["url"]
+    adapter = downloader_for(url)
     try:
-        fields = downloader_for(article["download"].get("final_url") or article["url"]).parse_html(article["raw_html"])
+        if not adapter.accept_url(url):
+            fields = {"parse.status": "skipped", "parse.error": "Non-article media page"}
+        else:
+            fields = adapter.parse_html(article["raw_html"])
     except Exception as exc:
-        fields = {"parse.status": "failed", "parse.error": type(exc).__name__}
+        message = " ".join(str(exc).split())[:500]
+        fields = {"parse.status": "failed", "parse.error": f"{type(exc).__name__}: {message}" if message else type(exc).__name__}
     fields["parse.completed"] = now()
     unset = {"parse.text": "", "parse.html": "", "parse.error": ""}
     if "cooked" not in fields:
@@ -432,6 +439,8 @@ def parse_article(db, article):
     guard = {"_id": article["_id"], "download": article["download"],
              "parse": article["parse"] if "parse" in article else {"$exists": False}}
     result = db.articles.update_one(guard, {"$set": fields, "$unset": unset})
+    if result.matched_count and fields["parse.status"] in ("failed", "skipped"):
+        print(f"PARSE {fields['parse.status'].upper()} {article['url']}: {fields['parse.error']}", file=sys.stderr, flush=True)
     return fields["parse.status"] if result.matched_count else "changed"
 
 
@@ -450,7 +459,7 @@ def reparse(db, sources=None, *, dry_run=False, limit=None):
               {"$sort": {"inserted": 1, "_id": 1}}]
     if limit is not None:
         stages.append({"$limit": limit})
-    counts = {"succeeded": 0, "failed": 0, "changed": 0, "preview": 0}
+    counts = {"succeeded": 0, "failed": 0, "skipped": 0, "changed": 0, "preview": 0}
     # Materialize only small metadata to avoid holding a cursor open during parsing.
     for candidate in list(db.articles.aggregate(stages)):
         if dry_run:

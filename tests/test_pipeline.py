@@ -184,3 +184,10 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(p.remove_related_sections(body), body)
         body = '<p>Article body</p><h2>Related topics</h2><ul><li>Link</li></ul><h2>Conclusion</h2><p>More prose.</p>'
         self.assertEqual(p.remove_related_sections(body), body)
+
+    def test_bbc_video_excluded(self):
+        for host in ("www.bbc.com", "www.bbc.co.uk"):
+            url = f"https://{host}/news/videos/example"
+            self.assertFalse(p.downloader_for(url).accept_url(url))
+            self.source.entries = [deck.Entry(self.source, "v", "Video", link=url)]
+            self.assertEqual(p.index_entries(self.source, self.db), 0)

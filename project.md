@@ -144,3 +144,5 @@ The dashboard converts Trafilatura's `graphic` elements into ordinary sanitized 
 Article extraction uses Trafilatura's global precision mode to reduce boilerplate. A conservative publisher-independent postprocessing rule removes recognized trailing recommendation headings followed exclusively by lists, images or link-only blocks, without removing later substantive sections. Both cooked HTML and Markdown use the cleaned result. Existing articles can be refreshed with `./reparse --all`.
 
 Reparse sorts projected article IDs/metadata before loading each raw HTML document individually to avoid Atlas blocking-sort memory limits. Preview never fetches raw HTML.
+
+BBC `/news/videos/` pages are excluded during discovery and downloading. Existing downloaded media pages are marked parse.skipped on reparse, retaining raw HTML and download metadata. Parse failures store the exception type and bounded message in parse.error and emit diagnostics to stderr; reparse reports skipped separately from failures.

@@ -59,3 +59,26 @@ class ReparseTests(unittest.TestCase):
         self.assertEqual(stages[1], {"$project": {"url": 1, "inserted": 1}})
         self.assertEqual(stages[2], {"$sort": {"inserted": 1, "_id": 1}})
         self.assertEqual(stages[3], {"$limit": 1})
+
+    def test_video_skipped_without_extraction(self):
+        self.db.articles.update_one({}, {"$set": {
+            "url": "https://www.bbc.co.uk/news/videos/example",
+            "cooked": "stale", "markdown": "stale"}})
+        with patch.object(pipeline.trafilatura, "extract") as extract:
+            counts = pipeline.reparse(self.db)
+        extract.assert_not_called()
+        self.assertEqual(counts["skipped"], 1)
+        row = self.db.articles.find_one()
+        self.assertEqual(row["parse"]["status"], "skipped")
+        self.assertNotIn("cooked", row)
+        self.assertEqual(row["raw_html"], self.raw)
+
+    def test_failure_diagnostic(self):
+        import io
+        from contextlib import redirect_stderr
+        log = io.StringIO()
+        with patch.object(pipeline.trafilatura, "extract", side_effect=ValueError("No useful text")):
+            with redirect_stderr(log):
+                pipeline.reparse(self.db)
+        self.assertIn("ValueError: No useful text", log.getvalue())
+        self.assertEqual(self.db.articles.find_one()["parse"]["error"], "ValueError: No useful text")
