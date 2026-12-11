@@ -218,3 +218,6 @@ network downloads or article extraction. This is resumable and skips already
 compressed records; use `--dry-run` or `--limit N` to preview or batch it.
 Ordinary article metadata, cooked HTML, Markdown and read state are untouched.
 Deploy the updated parser to all workers before starting compaction.
+
+URL-only YouTube RSS descriptions are valid; suppress BeautifulSoup's locator
+warning only during parsing of these descriptions. Other warnings remain enabled.

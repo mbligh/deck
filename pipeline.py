@@ -12,8 +12,9 @@ import time
 import subprocess
 import tempfile
 import sys
+import warnings
 
-from bs4 import BeautifulSoup, Tag, NavigableString
+from bs4 import BeautifulSoup, Tag, NavigableString, MarkupResemblesLocatorWarning
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 import requests
@@ -128,7 +129,10 @@ class YouTubeDownloader(Downloader):
         video = youtube_video_id(article["url"])
         thumbnail = f"https://i.ytimg.com/vi/{video}/hqdefault.jpg"
         # Feed summaries may contain HTML. Keep only text and line breaks.
-        soup = BeautifulSoup(article.get("summary") or "", "html.parser")
+        # RSS descriptions can legitimately consist of just a URL.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", MarkupResemblesLocatorWarning)
+            soup = BeautifulSoup(article.get("summary") or "", "html.parser")
         for node in soup.select("script, style, iframe"):
             node.decompose()
         description = soup.get_text("\n", strip=True)

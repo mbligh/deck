@@ -484,3 +484,15 @@ class YouTubeTests(unittest.TestCase):
             db.articles.update_one({}, {"$set": {"download.status": "pending", "download.next_attempt": p.EPOCH}})
             self.assertTrue(p.download_one(db, row, p.SitePolicy(), Mock()))
             self.assertEqual(db.sites.count_documents({}), 0)
+
+    def test_url_only_description_no_locator_warning(self):
+        import warnings
+        from bs4 import MarkupResemblesLocatorWarning
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", MarkupResemblesLocatorWarning)
+            fields = p.YouTubeDownloader().fields({
+                "url": "https://www.youtube.com/watch?v=abcdefghijk",
+                "summary": "https://example.com/video-description"})
+            self.assertIn("https://example.com/video-description", fields["cooked"])
+            with self.assertRaises(MarkupResemblesLocatorWarning):
+                p.BeautifulSoup("https://example.com", "html.parser")
