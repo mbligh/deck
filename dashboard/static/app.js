@@ -26,6 +26,25 @@ let filter = [], offset = 0, listVersion = 0, detailVersion = 0;
 let selectedSource, selectedItem;
 let readWrites = Promise.resolve();
 let viewRead = false;
+
+// The selected article remains visible even after it is marked read.
+// Pagination counts only rows matching the server's filter, not pinned rows.
+function selectItem(item) {
+    const previous = selectedItem;
+    selectedItem = item;
+    if (previous && previous !== item) {
+        previous.classList.remove("selected");
+        previous.hidden = !viewRead && previous.classList.contains("read");
+    }
+    item.hidden = false;
+    item.classList.add("selected");
+}
+function updateItemRead(item, read) {
+    const wasRead = item.classList.contains("read");
+    if (!viewRead && wasRead !== read) offset = Math.max(0, offset + (read ? -1 : 1));
+    item.classList.toggle("read", read);
+    item.hidden = !viewRead && read && item !== selectedItem;
+}
 function updateVisibility() {
     for (const b of sources.querySelectorAll(".source[data-feed]")) b.hidden = !viewRead && Number(b.querySelector(".count").textContent) === 0;
     for (const folder of sources.querySelectorAll("details.feed-folder")) folder.hidden = !viewRead && !Array.from(folder.querySelectorAll(".source[data-feed]")).some(b => !b.hidden);
@@ -285,9 +304,7 @@ async function loadList(append = false) {
             b.classList.toggle("read", a.read);
             b.articleId = a.id;
             b.onclick = () => {
-                selectedItem?.classList.remove("selected");
-                selectedItem = b;
-                b.classList.add("selected");
+                selectItem(b);
                 loadDetail(a.id, true);
             };
             articles.append(b);
@@ -300,8 +317,7 @@ async function loadList(append = false) {
             articles.append(more);
         }
         if (!append && first) {
-            selectedItem = first;
-            first.classList.add("selected");
+            selectItem(first);
             loadDetail(first.articleId, false);
         }
         return first;
@@ -342,9 +358,7 @@ async function loadDetail(id, mark = false) {
                 toggle.textContent = value ? "Mark unread" : "Mark read";
                 for (const item of articles.querySelectorAll(".item")) {
                     if (item.articleId === id) {
-                        if (!viewRead && item.hidden !== value) offset = Math.max(0, offset + (value ? -1 : 1));
-                        item.classList.toggle("read", value);
-                        item.hidden = !viewRead && value;
+                        updateItemRead(item, value);
                     }
                 }
             } catch (_) {} finally { toggle.disabled = false; }
