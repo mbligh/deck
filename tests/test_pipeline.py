@@ -191,3 +191,21 @@ class QueueTests(unittest.TestCase):
             self.assertFalse(p.downloader_for(url).accept_url(url))
             self.source.entries = [deck.Entry(self.source, "v", "Video", link=url)]
             self.assertEqual(p.index_entries(self.source, self.db), 0)
+
+    def test_related_prefixes_and_promotional_banner(self):
+        for label in ("More from Nigeria", "Read more about science", "More on this story"):
+            body = f'<p>Main prose</p><h2>{label}</h2><ul><li><a href="/a">Other article</a></li></ul>'
+            self.assertEqual(p.remove_related_sections(body), "<p>Main prose</p>")
+        body = '<p>Main prose</p><graphic src="/photo.jpg" alt="A real photo"/><graphic src="/banner.png" alt="A promotional banner"/>'
+        self.assertEqual(p.remove_related_sections(body), '<p>Main prose</p><graphic alt="A real photo" src="/photo.jpg"></graphic>')
+        body = '<p>Main prose</p><h2>More from our newsletter</h2><graphic src="/banner.png" alt="Newsletter banner"/><p>Our news in your inbox. <a href="/signup">Sign up for the newsletter here</a></p>'
+        self.assertEqual(p.remove_related_sections(body), "<p>Main prose</p>")
+
+    def test_related_prefix_preserves_plain_lists_and_middle_sections(self):
+        for body in (
+            '<p>Main prose</p><h2>More on the findings</h2><ul><li>Actual fact</li></ul>',
+            '<p>Main prose</p><h2>More from the author</h2><p>Actual prose</p>',
+            '<p>Main prose</p><graphic src="/banner.png" alt="Promotional banner"/><p>Later prose</p>',
+            '<p>Main prose</p><graphic src="/photo.png" alt="A banner at a protest"/>',
+        ):
+            self.assertEqual(p.remove_related_sections(body), body)

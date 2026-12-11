@@ -146,3 +146,5 @@ Article extraction uses Trafilatura's global precision mode to reduce boilerplat
 Reparse sorts projected article IDs/metadata before loading each raw HTML document individually to avoid Atlas blocking-sort memory limits. Preview never fetches raw HTML.
 
 BBC `/news/videos/` pages are excluded during discovery and downloading. Existing downloaded media pages are marked parse.skipped on reparse, retaining raw HTML and download metadata. Parse failures store the exception type and bounded message in parse.error and emit diagnostics to stderr; reparse reports skipped separately from failures.
+
+Generic recommendation cleanup recognizes heading prefixes (including More from and Read more about), requiring trailing link/image evidence rather than plain factual lists. Explicit promotional/newsletter banner alt text identifies terminal promotional images, optionally followed by an explicit newsletter signup paragraph; ordinary images and mid-article material are retained.

@@ -300,15 +300,55 @@ def fetch_curl(url, deadline):
 RELATED_HEADINGS = {
     "related topics", "related articles", "related stories", "related news",
     "recommended reading", "more on this story", "you may also like",
+    "further reading", "related coverage", "recommended for you", "you might also like",
 }
+
+
+RELATED_PREFIXES = ("more from ", "more on ", "read more about ",
+                    "read more from ", "also of interest ")
 
 
 def remove_related_sections(cooked):
     """Remove recognizable trailing recommendation lists, not ordinary prose."""
     soup = BeautifulSoup(cooked, "html.parser")
+    # Explicitly promotional image alt text is stronger evidence than image
+    # dimensions or publisher-specific CSS. Only remove terminal banners.
+    changed = False
+    for container in [soup.body or soup]:
+        while True:
+            blocks = container.find_all(recursive=False)
+            if len(blocks) < 2:
+                break
+            last = blocks[-1]
+            banner = last
+            # A newsletter signup paragraph may follow its banner.
+            signup = False
+            if last.name == "p" and any(
+                "sign up" in a.get_text(" ", strip=True).casefold()
+                and "newsletter" in a.get_text(" ", strip=True).casefold()
+                for a in last.find_all("a")
+            ):
+                banner = blocks[-2]
+                signup = True
+            if banner.name not in ("img", "graphic"):
+                break
+            alt = " ".join(banner.get("alt", "").casefold().split())
+            if not ("promotional banner" in alt or ("newsletter" in alt and "banner" in alt)):
+                break
+            previous = banner.find_previous_sibling()
+            if not banner.find_previous_sibling(["p", "div", "section", "ul", "ol", "blockquote"]):
+                break
+            if signup:
+                last.decompose()
+            banner.decompose()
+            if previous and previous.name in ("h2", "h3", "h4", "h5", "h6"):
+                label = " ".join(previous.get_text(" ", strip=True).casefold().split()).rstrip(":")
+                if label in RELATED_HEADINGS or label.startswith(RELATED_PREFIXES):
+                    previous.decompose()
+            changed = True
     for heading in soup.find_all(["h2", "h3", "h4", "h5", "h6"]):
         label = " ".join(heading.get_text(" ", strip=True).casefold().split()).rstrip(":")
-        if label not in RELATED_HEADINGS:
+        if label not in RELATED_HEADINGS and not label.startswith(RELATED_PREFIXES):
             continue
         # Only trim an end section with list/image/link content; preserve prose
         # and any subsequent substantive section.
@@ -316,8 +356,12 @@ def remove_related_sections(cooked):
         if not siblings or not heading.find_previous_sibling(["p", "div", "section", "ul", "ol", "blockquote"]):
             continue
         def recommendation(node):
-            if node.name in ("ul", "ol", "img", "graphic"):
+            if node.name in ("img", "graphic"):
                 return True
+            if node.name in ("ul", "ol"):
+                # Prefix headings can be genuine prose/list sections. Require
+                # link or image evidence, not merely a list of facts.
+                return bool(node.find(["a", "img", "graphic"]))
             if node.name in ("p", "div", "section"):
                 links = node.find_all("a")
                 return bool(links) and not any(
@@ -330,7 +374,7 @@ def remove_related_sections(cooked):
             node.decompose()
         heading.decompose()
         return str(soup)
-    return cooked
+    return str(soup) if changed else cooked
 
 
 def parse_html(raw):
