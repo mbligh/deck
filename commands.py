@@ -11,7 +11,7 @@ def main(command, argv=None):
     parser.add_argument("--source", action="append", default=[])
     parser.add_argument("--dry-run", action="store_true", help="Never mutate Atlas")
     if command != "index":
-        parser.add_argument("--limit", type=int, default=100)
+        parser.add_argument("--limit", type=int, default=100, help="Maximum download attempts per source (default: 100)")
         parser.add_argument("--site-config")
     args = parser.parse_args(argv)
     selected = list(dict.fromkeys(args.sources + args.source))

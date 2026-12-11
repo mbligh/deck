@@ -92,6 +92,33 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(p.download(self.db), 0)
         self.assertEqual(self.db.articles.find_one()["download"]["status"], "failed")
 
+    def test_download_limit_per_source(self):
+        db = self.db
+        db.articles.delete_many({})
+        for i, names in enumerate((["A"], ["A"], ["B"], ["B"], ["C"])):
+            db.articles.insert_one({"url": f"https://example.com/{i}", "sources": names,
+                "inserted": p.now() + timedelta(seconds=i),
+                "download": {"status": "pending", "attempts": 0, "next_attempt": p.EPOCH}})
+        def attempt(db, candidate, policy, session):
+            db.articles.update_one({"_id": candidate["_id"]}, {"$set": {"download.status": "succeeded"}})
+            return True
+        with patch.object(p, "download_one", side_effect=attempt), patch.object(p.time, "sleep"):
+            self.assertEqual(p.download(db, ["A", "B"], limit=1), 2)
+            self.assertEqual(db.articles.count_documents({"download.status": "succeeded", "sources": "C"}), 0)
+            self.assertEqual(p.download(db, limit=1), 3)
+
+    def test_download_shared_article_counts_once_per_source(self):
+        self.db.articles.update_one({}, {"$set": {"sources": ["A", "B"]}})
+        self.db.articles.insert_one({"url": "https://example.com/second", "sources": ["B"],
+            "inserted": p.now() + timedelta(seconds=1),
+            "download": {"status": "pending", "attempts": 0, "next_attempt": p.EPOCH}})
+        def attempt(db, candidate, policy, session):
+            db.articles.update_one({"_id": candidate["_id"]}, {"$set": {"download.status": "succeeded"}})
+            return True
+        with patch.object(p, "download_one", side_effect=attempt) as fetch, patch.object(p.time, "sleep"):
+            self.assertEqual(p.download(self.db, ["A", "B"], limit=1), 1)
+            self.assertEqual(fetch.call_count, 1)
+
     def test_dry_run_empty_database(self):
         db = mongomock.MongoClient().deck
         p.index_entries(self.source, db, dry_run=True)

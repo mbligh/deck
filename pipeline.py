@@ -563,30 +563,54 @@ def reparse(db, sources=None, *, dry_run=False, limit=None):
 
 
 def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
+    """Attempt at most limit downloads per selected source, oldest first."""
     policy = policy or SitePolicy()
-    stamp = now()
-    query = eligible(stamp, sources)
+    selected = set(sources or [])
+    counts = {}
+    count = 0
+
+    def memberships(article):
+        names = set(article.get("sources", []))
+        if selected:
+            names &= selected
+        return names or {None}
+
+    def available(names):
+        return all(counts.get(name, 0) < limit for name in names)
+
+    def record(names):
+        for name in names:
+            counts[name] = counts.get(name, 0) + 1
+
+    def candidates():
+        return db.articles.find(eligible(now(), sources),
+            {"url": 1, "sources": 1, "download.status": 1}).sort("inserted", 1)
+
+    query = eligible(now(), sources)
     if dry_run:
-        for article in db.articles.find(query, {"url": 1, "download": 1}).sort("inserted", 1).limit(limit):
-            print("PREVIEW", article["url"], article["download"]["status"])
+        for article in candidates():
+            names = memberships(article)
+            if available(names):
+                print("PREVIEW", article["url"], article["download"]["status"])
+                record(names)
         return 0
     ensure_indexes(db)
     db.articles.update_many({**query, "download.attempts": {"$gte": MAX_ATTEMPTS}},
         {"$set": {"download.status": "failed", "download.error": "Attempt limit reached"},
          "$unset": {"download.token": "", "download.lease_until": "", "download.next_attempt": ""}})
     parse_pending(db, {"sources": {"$in": sources}} if sources else {})
-    count = 0
     with requests.Session() as session:
-        # Scan past busy sites, until there is no immediately available work.
-        while count < limit:
+        # Scan past busy or capped sources; shared articles count once against
+        # each selected source they belong to, but are fetched only once.
+        while True:
             progress = False
-            for candidate in db.articles.find(eligible(now(), sources), {"url": 1}).sort("inserted", 1):
-                if download_one(db, candidate, policy, session):
+            for candidate in candidates():
+                names = memberships(candidate)
+                if available(names) and download_one(db, candidate, policy, session):
+                    record(names)
                     count += 1
                     progress = True
-                    if count >= limit:
-                        break
-            if not progress:
+            if not progress or (selected and all(counts.get(n, 0) >= limit for n in selected)):
                 break
             # Wait briefly for ordinary site cooldowns; long backoffs are
             # deferred to the next invocation.

@@ -168,3 +168,5 @@ Default pane widths are one-sixth for sources, one-third for the article list an
 Article extraction prefers an unambiguous semantic article inside a single main element when it contains substantial paragraph text; multiple peer articles require a unique H1 in the selected article. If extraction fails, generic sites fall back to the full cleaned document. The Register uses a unique main article .bodytext fallback instead of extracting the surrounding recommendations; failure to extract either candidate is reported as a parse failure.
 
 Up/Down arrow keys navigate the current article list from any pane, keeping the selection visible and loading the next page at the end if available. Editable controls and modified key combinations retain their normal behavior.
+
+Download and run --limit is a per-source attempt budget (default 100); unfiltered runs include all queued sources, including dynamic RSS feeds. Shared articles are fetched once and consume one attempt against each selected source they belong to. Preview applies the same per-source limits without writes.
