@@ -175,6 +175,16 @@ class QueueTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 adapter.parse_html(raw)
 
+    def test_slashdot_inline_whitespace(self):
+        raw = b'<html><body><article><div class="p" id="text-123">The company has <a href="https://example.com">announced</a> a new product, <a href="https://example.org">today</a>. <i>The announcement includes several details about the product and when it will become available to customers.<br/><br/>The final quoted paragraph describes the next steps in the launch and the expected availability of the product.</i></div></article></body></html>'
+        adapter = p.downloader_for("https://news.slashdot.org/story/a")
+        self.assertIsInstance(adapter, p.SlashdotDownloader)
+        result = adapter.parse_html(raw)
+        self.assertIn("has <a", result["cooked"])
+        self.assertIn("</a> a new product", result["cooked"])
+        self.assertIn("</a>.", result["cooked"])
+        self.assertEqual(result["cooked"].count("The final quoted paragraph"), 1)
+
     def test_clean_paragraphs(self):
         result = p.parse_html(b"<article><button>Share</button><p>Save</p><p>Real <a>article</a> text.</p></article>")
         self.assertIn("Real", result["cooked"])

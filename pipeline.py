@@ -81,6 +81,25 @@ class BloombergDownloader(Downloader):
         return not urlsplit(url).path.startswith(("/news/audio/", "/news/videos/"))
 
 
+class SlashdotDownloader(Downloader):
+    def parse_html(self, raw):
+        soup = BeautifulSoup(raw, "html.parser")
+        bodies = soup.select('article div.p[id^="text-"]')
+        if len(bodies) == 1:
+            body = bodies[0]
+            # Slashdot uses a div as a paragraph, with inline links and
+            # whitespace in its text nodes. Give Trafilatura a real paragraph.
+            if not body.find(["p", "div", "ul", "ol", "table", "blockquote",
+                              "pre", "section", "h1", "h2", "h3", "h4", "h5", "h6"]):
+                body.name = "p"
+                body.attrs = {}
+                try:
+                    return parse_html("<html><body><article>" + str(body) + "</article></body></html>")
+                except ValueError:
+                    pass  # Preserve ordinary extraction for unusual or short stories.
+        return parse_html(raw)
+
+
 class RegisterDownloader(Downloader):
     def parse_html(self, raw):
         return parse_html(raw, fallback_selector="main article .bodytext")
@@ -90,6 +109,8 @@ def downloader_for(url):
     host = urlsplit(url).hostname
     if host in BBC_HOSTS:
         return BBCDownloader()
+    if host == "slashdot.org" or (host and host.endswith(".slashdot.org")):
+        return SlashdotDownloader()
     if host in ("bloomberg.com", "www.bloomberg.com"):
         return BloombergDownloader()
     if host in ("theregister.com", "www.theregister.com", "theregister.co.uk", "www.theregister.co.uk"):

@@ -170,3 +170,5 @@ Article extraction prefers an unambiguous semantic article inside a single main 
 Up/Down arrow keys navigate the current article list from any pane, keeping the selection visible and loading the next page at the end if available. Editable controls and modified key combinations retain their normal behavior.
 
 Download and run --limit is a per-source attempt budget (default 100); unfiltered runs include all queued sources, including dynamic RSS feeds. Shared articles are fetched once and consume one attempt against each selected source they belong to. Preview applies the same per-source limits without writes.
+
+Slashdot's story text uses a paragraph-like div with inline links and formatting. For a unique inline-only story container, its downloader converts the div to a semantic paragraph before Trafilatura to preserve link-boundary whitespace and avoid duplicate quoted text; other layouts retain generic extraction.
