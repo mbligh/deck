@@ -164,3 +164,5 @@ The dashboard lists and counts only successfully downloaded articles (including 
 The dashboard tab uses a transparent SVG favicon depicting three red mixer sliders, served as a local static asset.
 
 Default pane widths are one-sixth for sources, one-third for the article list and one-half for the reader, excluding divider widths. Minimum widths and manual divider resizing are retained.
+
+Article extraction prefers an unambiguous semantic article inside a single main element when it contains substantial paragraph text; multiple peer articles require a unique H1 in the selected article. If extraction fails, generic sites fall back to the full cleaned document. The Register uses a unique main article .bodytext fallback instead of extracting the surrounding recommendations; failure to extract either candidate is reported as a parse failure.

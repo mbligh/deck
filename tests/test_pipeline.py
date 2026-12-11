@@ -121,6 +121,33 @@ class QueueTests(unittest.TestCase):
         self.assertIn("Real article.", cleaned)
         self.assertIn("Actual fact", cleaned)
 
+    def test_primary_article_selection(self):
+        from bs4 import BeautifulSoup
+        prose = "Actual article prose. " * 20
+        raw = f'<main><article><h1>Story</h1><p>{prose}</p></article><article><h2>Other</h2><p>{prose}</p></article></main>'
+        self.assertEqual(p.primary_article(BeautifulSoup(raw, "html.parser")).h1.text, "Story")
+        with patch.object(p.trafilatura, "extract", return_value="<p>Actual article prose.</p>") as extract:
+            p.parse_html(raw)
+            self.assertNotIn("Other", extract.call_args.args[0])
+        ambiguous = raw.replace("<h2>Other</h2>", "<h1>Other</h1>")
+        self.assertIsNone(p.primary_article(BeautifulSoup(ambiguous, "html.parser")))
+        short = "<main><article><p>Teaser</p></article></main>"
+        self.assertIsNone(p.primary_article(BeautifulSoup(short, "html.parser")))
+
+    def test_register_body_fallback(self):
+        prose = "Actual article prose. " * 20
+        raw = f'<main><article><h1>Story</h1><div class="bodytext"><p>{prose}</p></div></article><section>TOP STORIES</section></main>'
+        adapter = p.downloader_for("https://www.theregister.com/news/a")
+        self.assertIsInstance(adapter, p.RegisterDownloader)
+        with patch.object(p.trafilatura, "extract", side_effect=[None, "<p>Actual article prose.</p>"]) as extract:
+            result = adapter.parse_html(raw)
+            self.assertIn("Actual article prose", result["markdown"])
+            self.assertNotIn("TOP STORIES", extract.call_args.args[0])
+            self.assertNotIn("<h1>", extract.call_args.args[0])
+        with patch.object(p.trafilatura, "extract", return_value=None):
+            with self.assertRaises(ValueError):
+                adapter.parse_html(raw)
+
     def test_clean_paragraphs(self):
         result = p.parse_html(b"<article><button>Share</button><p>Save</p><p>Real <a>article</a> text.</p></article>")
         self.assertIn("Real", result["cooked"])

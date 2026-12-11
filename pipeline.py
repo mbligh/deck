@@ -81,12 +81,19 @@ class BloombergDownloader(Downloader):
         return not urlsplit(url).path.startswith(("/news/audio/", "/news/videos/"))
 
 
+class RegisterDownloader(Downloader):
+    def parse_html(self, raw):
+        return parse_html(raw, fallback_selector="main article .bodytext")
+
+
 def downloader_for(url):
     host = urlsplit(url).hostname
     if host in BBC_HOSTS:
         return BBCDownloader()
     if host in ("bloomberg.com", "www.bloomberg.com"):
         return BloombergDownloader()
+    if host in ("theregister.com", "www.theregister.com", "theregister.co.uk", "www.theregister.co.uk"):
+        return RegisterDownloader()
     return Downloader()
 
 
@@ -379,16 +386,52 @@ def remove_related_sections(cooked):
     return str(soup) if changed else cooked
 
 
-def parse_html(raw):
+def primary_article(soup):
+    """Select a single semantic article, never guess between peer stories."""
+    mains = soup.find_all("main")
+    if len(mains) != 1:
+        return None
+    main = mains[0]
+    candidates = [node for node in main.find_all("article")
+                  if node.find_parent("article") is None]
+    if len(candidates) > 1:
+        headings = main.find_all("h1")
+        if len(headings) != 1:
+            return None
+        candidates = [node for node in candidates if any(child is headings[0] for child in node.descendants)]
+    if len(candidates) != 1:
+        return None
+    candidate = candidates[0]
+    # Avoid selecting a teaser or a navigation card instead of full prose.
+    paragraphs = [p.get_text(" ", strip=True) for p in candidate.find_all("p")
+                  if p.find_parent("article") is candidate]
+    if sum(len(p) for p in paragraphs) < 200:
+        return None
+    return candidate
+
+
+def parse_html(raw, *, fallback_selector=None):
     # Remove common interactive and visually hidden elements before extraction.
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()
-    cooked = trafilatura.extract(
-        str(soup), output_format="html", favor_precision=True, include_formatting=True,
-        include_links=True, include_images=True, include_tables=True,
-        include_comments=False)
-    if not cooked or not BeautifulSoup(cooked, "html.parser").get_text(strip=True):
+    candidate = primary_article(soup)
+    def extract(node):
+        cooked = trafilatura.extract(
+            str(node), output_format="html", favor_precision=True, include_formatting=True,
+            include_links=True, include_images=True, include_tables=True,
+            include_comments=False)
+        return cooked if cooked and BeautifulSoup(cooked, "html.parser").get_text(strip=True) else None
+
+    cooked = extract(candidate) if candidate is not None else None
+    if not cooked and fallback_selector:
+        # A known article body is preferable to a full page of recommendations.
+        bodies = soup.select(fallback_selector)
+        if len(bodies) == 1:
+            cooked = extract(bodies[0])
+    elif not cooked:
+        cooked = extract(soup)
+    if not cooked:
         raise ValueError("No article extracted")
     cooked = remove_related_sections(cooked)
     markdown = markdownify(cooked, heading_style="ATX").strip()
