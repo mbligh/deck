@@ -603,3 +603,48 @@ class XKCDTests(unittest.TestCase):
         ):
             with self.subTest(html=html), self.assertRaises(ValueError):
                 adapter.parse_html(html, base_url="https://xkcd.com/1/")
+
+
+class WiredTests(unittest.TestCase):
+    def test_responsive_header_and_inline_photos(self):
+        prose = ("This is a substantial article about electric vehicles and their designs, "
+                 "with information on manufacturers, engineering and industry developments. ") * 4
+        raw = f"""<main><article>
+          <header><div data-testid="ContentHeaderLeadAsset"><picture>
+            <source srcset="/large.jpg"><img src="/hero.jpg" alt="Lead">
+          </picture></div></header>
+          <div class="article__body"><p>First paragraph. {prose}</p>
+            <figure class="asset-embed"><div><span><picture>
+              <img src="/first.jpg" alt="First photo">
+            </picture></span></div><div data-testid="caption-wrapper">
+              <span><p>First caption.</p></span><span>Courtesy of Example</span>
+            </div></figure>
+            <p>Second paragraph. {prose}</p>
+            <figure class="asset-embed"><div><picture><img data-src="/second.jpg"></picture></div></figure>
+            <p>Third paragraph. {prose}</p>
+          </div></article><aside><img src="/unrelated.jpg"></aside></main>"""
+        url = "https://www.wired.com/story/example/"
+        adapter = p.downloader_for(url)
+        self.assertIsInstance(adapter, p.WiredDownloader)
+        result = adapter.parse_html(raw, base_url=url)
+        for field in ("cooked", "markdown"):
+            output = result[field]
+            for photo in ("hero", "first", "second"):
+                self.assertIn(f"https://www.wired.com/{photo}.jpg", output)
+                self.assertEqual(output.count(f"/{photo}.jpg"), 1)
+            self.assertNotIn("unrelated.jpg", output)
+            self.assertIn("First caption. Courtesy of Example", output)
+            self.assertLess(output.index("hero.jpg"), output.index("First paragraph"))
+            self.assertLess(output.index("First paragraph"), output.index("first.jpg"))
+            self.assertLess(output.index("first.jpg"), output.index("Second paragraph"))
+            self.assertLess(output.index("Second paragraph"), output.index("second.jpg"))
+        self.assertIs(type(p.downloader_for("https://wired.com.evil.test/story/x")), p.Downloader)
+
+    def test_inline_figure_normalization_leaves_mixed_figures(self):
+        soup = p.BeautifulSoup('<article><figure class="asset-embed"><img src="/a">'
+            '<img src="/b"></figure><figure class="asset-embed"><img src="/a">'
+            '<video></video></figure><figure class="asset-embed"><img src="/a">'
+            '<p>Unidentified prose</p></figure></article>', "html.parser")
+        original = str(soup)
+        p.normalize_inline_figures(soup.article, "figure.asset-embed")
+        self.assertEqual(str(soup), original)

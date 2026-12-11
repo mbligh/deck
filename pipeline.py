@@ -110,6 +110,13 @@ class GuardianDownloader(Downloader):
                           base_url=base_url)
 
 
+class WiredDownloader(Downloader):
+    def parse_html(self, raw, *, base_url=None):
+        return parse_html(raw, lead_figure_selector='[data-testid="ContentHeaderLeadAsset"]',
+                          inline_figure_selector=".article__body figure.asset-embed",
+                          base_url=base_url)
+
+
 class XKCDDownloader(Downloader):
     """A numbered comic is an image, not a prose article."""
     def parse_html(self, raw, *, base_url=None):
@@ -196,6 +203,8 @@ def downloader_for(url):
         return SlashdotDownloader()
     if host in ("theguardian.com", "www.theguardian.com"):
         return GuardianDownloader()
+    if host in ("wired.com", "www.wired.com"):
+        return WiredDownloader()
     if host in ("xkcd.com", "www.xkcd.com") and re.fullmatch(r"/[0-9]+/?", urlsplit(url).path):
         return XKCDDownloader()
     if host in ("bloomberg.com", "www.bloomberg.com"):
@@ -808,7 +817,41 @@ def restore_lead_figure(cooked, article, selector):
     return str(soup)
 
 
-def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None, base_url=None):
+def normalize_inline_figures(article, selector):
+    """Expose explicitly identified single-photo figures without layout wrappers."""
+    soup = BeautifulSoup("", "html.parser")
+    for figure in article.select(selector):
+        images = figure.find_all("img")
+        captions = figure.select('figcaption, [data-testid="caption-wrapper"]')
+        if len(images) != 1 or len(captions) > 1:
+            continue
+        image = images[0]
+        src = image.get("src", "")
+        if not src or src.startswith("data:"):
+            continue
+        caption = captions[0] if captions else None
+        caption_text = caption.get_text(" ", strip=True) if caption else ""
+        # Do not flatten a mixed-content figure, video, or gallery.
+        if figure.get_text(" ", strip=True) != caption_text or figure.find(["video", "audio", "svg", "canvas"]):
+            continue
+        paragraph = soup.new_tag("p")
+        photo = soup.new_tag("img", attrs={"src": src, "alt": image.get("alt", "")})
+        link = image.find_parent("a")
+        if link and figure in link.parents and link.get("href"):
+            anchor = soup.new_tag("a", href=link["href"])
+            anchor.append(photo)
+            paragraph.append(anchor)
+        else:
+            paragraph.append(photo)
+        figure.replace_with(paragraph)
+        if caption_text:
+            text = soup.new_tag("p")
+            text.string = caption_text
+            paragraph.insert_after(text)
+
+
+def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
+               inline_figure_selector=None, base_url=None):
     # Remove common interactive and visually hidden elements before extraction.
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
@@ -821,6 +864,8 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None, base_u
     candidate = primary_article(soup)
     if candidate is not None:
         normalize_featured_image(candidate)
+        if inline_figure_selector:
+            normalize_inline_figures(candidate, inline_figure_selector)
         normalize_wrapped_images(candidate)
     def extract(node):
         cooked = trafilatura.extract(

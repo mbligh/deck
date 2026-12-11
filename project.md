@@ -236,6 +236,13 @@ restores a unique single photograph and its unambiguous caption/credit when
 missing. Existing images, ambiguous figures and unrelated page media are not
 duplicated or imported.
 
+Wired wraps its photos in responsive picture and asset-embed containers.
+Its adapter uses the common lead-figure recovery helper for the explicitly
+marked header image and normalizes unambiguous single-image inline asset
+figures within the article body to image and caption paragraphs before
+extraction. This preserves inline placement and credits without importing
+video players, multi-image galleries or surrounding recommendations.
+
 Numbered XKCD comic pages use a dedicated parser instead of prose extraction.
 It retains the single image inside the unique comic container and renders the
 image's hover text as a caption in cooked HTML and Markdown. Image URLs are
