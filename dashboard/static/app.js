@@ -128,6 +128,27 @@ function sourceButton(label, count, names) {
     return b;
 }
 let adding = false;
+function chooseFeed(feeds, warnings) {
+    return new Promise(resolve => {
+        const dialog = element("dialog", null, "feed-discovery");
+        dialog.append(element("h2", "Choose an RSS feed"));
+        for (const warning of warnings) dialog.append(element("div", warning, "meta"));
+        for (const feed of feeds) {
+            const b = element("button", null, "feed-result");
+            b.append(element("span", feed.title), element("span", feed.url, "meta"),
+                     element("span", feed.origin, "meta"));
+            b.onclick = () => { dialog.close(); resolve(feed); };
+            dialog.append(b);
+        }
+        const cancel = element("button", "Cancel", "feed-cancel");
+        cancel.onclick = () => dialog.close();
+        dialog.append(cancel);
+        dialog.addEventListener("close", () => { dialog.remove(); resolve(null); }, {once: true});
+        document.body.append(dialog);
+        dialog.showModal();
+    });
+}
+
 function addSourceControl() {
     const box = element("div", null, "add-source");
     const button = element("button", "+", "source-add-button");
@@ -135,20 +156,40 @@ function addSourceControl() {
     button.setAttribute("aria-label", "Add RSS source");
     button.onclick = () => {
         if (adding) return;
-        const url = window.prompt("RSS or Atom feed URL:");
-        if (!url || !url.trim()) return;
-        const name = window.prompt("Source name (optional):", "");
-        if (name === null) return;
+        const query = window.prompt("RSS feed URL, website URL or publication name:");
+        if (!query || !query.trim()) return;
         adding = true;
         button.disabled = true;
         box.querySelector(".meta")?.remove();
-        const status = element("div", "Adding source…", "meta");
+        const status = element("div", "Discovering feeds…", "meta");
         box.append(status);
         (async () => {
             try {
+                const discovery = await fetch("/api/discover", {
+                    method: "POST", headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({query: query.trim()})
+                });
+                const found = await discovery.json();
+                if (!discovery.ok) throw new Error(found.error || "HTTP " + discovery.status);
+                let feed;
+                if (found.feeds.length === 1 && found.feeds[0].origin === "Direct feed") {
+                    feed = found.feeds[0];
+                } else if (found.feeds.length) {
+                    feed = await chooseFeed(found.feeds, found.warnings);
+                } else {
+                    status.textContent = "No verified feeds found" + (found.warnings.length ? " — " + found.warnings.join(", ") : "");
+                    if (/^https?:\/\//i.test(query.trim()) &&
+                        window.confirm(status.textContent + ". Add the supplied URL without verification?")) {
+                        feed = {url: query.trim(), title: ""};
+                    }
+                }
+                if (!feed) return;
+                const name = window.prompt("Source name (optional):", feed.title.replace(/[.$/]/g, " ").trim().slice(0, 100));
+                if (name === null) return;
+                status.textContent = "Adding source…";
                 const response = await fetch("/api/sources", {
                     method: "POST", headers: {"Content-Type": "application/json"},
-                    body: JSON.stringify({url: url.trim(), name})
+                    body: JSON.stringify({url: feed.url, name})
                 });
                 const result = await response.json();
                 if (!response.ok) throw new Error(result.error || "HTTP " + response.status);
@@ -175,6 +216,7 @@ function addSourceControl() {
             } catch (err) {
                 status.textContent = err.message;
             } finally {
+                if (status.textContent === "Discovering feeds…") status.remove();
                 adding = false;
                 button.disabled = false;
             }
@@ -443,4 +485,5 @@ for (const splitter of document.querySelectorAll(".split")) {
     });
 }
 loadSources();
+
 

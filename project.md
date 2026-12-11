@@ -181,3 +181,6 @@ Read state is per user/source (currently fixed user mbligh), stored in read_stat
 
 View Read checkbox in the sidebar menu defaults off: unread-only article API pagination excludes read rows and sidebar hides zero-unread feeds/folders; enabling restores all. Reading an item marks it read immediately but keeps its selected list row visible until another article is selected; pagination counts only unread rows when View Read is off. Feed/folder context menus mark all read for their members; deleting a folder removes its subscriptions, preserving downloaded articles and rejecting deletion during active imports.
 
+
+The + control accepts a direct RSS/Atom URL, website URL or publication name. Direct feeds are identified first; website discovery checks HTML autodiscovery and feed links, then common feed paths. When local discovery fails, Feedsearch's public API and Feedly's feed directory are fallback services; keyword searches use Feedly. Candidates are fetched and parsed before presentation, deduplicated by final URL, and selected explicitly before the existing subscription/import job. No new Python dependencies; requests are size-, timeout- and candidate-bounded. An unverified explicit URL can still be added after confirmation.
+

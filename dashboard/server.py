@@ -17,6 +17,7 @@ from pymongo.errors import PyMongoError, DuplicateKeyError
 import deck
 import pipeline
 from dashboard.read_state import ReadState
+from dashboard.discovery import discover
 
 STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
@@ -341,7 +342,7 @@ def make_handler(data):
             self.respond(status, json.dumps(value, ensure_ascii=False).encode())
 
         def do_POST(self):
-            if self.path not in ("/api/sources", "/api/source-action", "/api/opml", "/api/read"):
+            if self.path not in ("/api/sources", "/api/source-action", "/api/opml", "/api/read", "/api/discover"):
                 return self.json(404, {"error": "Not found"})
             # JSON-only same-origin requests; reject cross-site browser writes.
             if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
@@ -355,6 +356,8 @@ def make_handler(data):
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError("Invalid request")
+                if self.path == "/api/discover":
+                    return self.json(200, discover(body.get("query")))
                 if self.path == "/api/read":
                     return self.json(200, data.change_read(body))
                 if self.path == "/api/opml":
@@ -418,4 +421,5 @@ def main(argv=None):
         print(f"Deck dashboard: {type(exc).__name__}", file=sys.stderr)
         return 1
     return 0
+
 

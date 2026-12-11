@@ -64,3 +64,11 @@ a { color: #86b9eb; }
 #sources [hidden], #articles [hidden] { display: none !important; }
 .view-read { display: flex; align-items: center; gap: 5px; padding: 7px 9px; white-space: nowrap; cursor: pointer; }
 
+
+.feed-discovery { color: #e0e4e9; background: #202328; border: 1px solid var(--edge); width: min(550px, 90vw); max-height: 80vh; padding: 12px; overflow: auto; }
+.feed-discovery::backdrop { background: #0009; }
+.feed-discovery h2 { font-size: 17px; margin: 0 0 10px; }
+.feed-result { display: block; width: 100%; border-bottom: 1px solid var(--edge); padding: 8px; overflow-wrap: anywhere; }
+.feed-result span { display: block; }
+.feed-cancel { margin-top: 8px; padding: 6px 10px; }
+

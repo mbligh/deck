@@ -107,6 +107,13 @@ class DashboardTest(unittest.TestCase):
                 with urlopen(base + "/favicon.svg") as response:
                     self.assertEqual(response.headers.get_content_type(), "image/svg+xml")
                     self.assertIn(b"<svg", response.read())
+                from unittest.mock import patch
+                request = Request(base + "/api/discover", data=json.dumps({"query": "ifixit"}).encode(),
+                                  headers={"Origin": base, "Content-Type": "application/json"})
+                with patch("dashboard.server.discover", return_value={"feeds": [], "warnings": []}) as discover:
+                    with urlopen(request) as response:
+                        self.assertEqual(json.load(response), {"feeds": [], "warnings": []})
+                    discover.assert_called_once_with("ifixit")
                 with urlopen(base + "/api/articles?source=BBC") as response:
                     self.assertEqual(len(json.load(response)["articles"]), 1)
                 with urlopen(base + "/api/articles/" + str(self.id)) as response:
