@@ -414,15 +414,12 @@ def load_sources(path=None):
     return result
 
 
-sources = load_sources()
-source_lookup = {source.name: source for source in sources}
-
-
 def configured_sources(db):
-    """Static subscriptions plus runtime RSS subscriptions stored in Atlas."""
-    result = load_sources()
-    names = {s.name for s in result}
-    for row in db.rss_sources.find().sort("_id", 1):
-        if row["_id"] not in names:
-            result.append(SourceRSS(row["_id"], [row["url"]]))
+    """Active subscriptions are defined exclusively in Atlas."""
+    result = []
+    for row in db.subscriptions.find().sort("_id", 1):
+        source = SOURCE_TYPES[row["format"]](row["_id"], row["urls"],
+                                             time_enabled=row.get("time_enabled", True))
+        source.section = row.get("section", "Other sources")
+        result.append(source)
     return result

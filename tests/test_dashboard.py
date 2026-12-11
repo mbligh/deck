@@ -3,7 +3,7 @@ import threading
 import unittest
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
-from urllib.request import urlopen
+from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 
 import mongomock
@@ -13,6 +13,7 @@ from dashboard.server import DashboardData, make_handler, sanitize, safe_url
 class DashboardTest(unittest.TestCase):
     def setUp(self):
         self.db = mongomock.MongoClient().deck
+        self.db.subscriptions.insert_many([{"_id": "BBC", "format": "RSS", "urls": ["https://bbc.example/rss"], "section": "News"}, {"_id": "Slashdot", "format": "RSS", "urls": ["https://slashdot.example/rss"], "section": "Technology"}])
         self.id = self.db.articles.insert_one({
             "title": "Example &amp; news", "sources": ["BBC", "Slashdot"],
             "url": "https://example.org/news/a", "summary": "<p>Summary</p>",
@@ -110,6 +111,10 @@ class DashboardTest(unittest.TestCase):
                     self.assertEqual(len(json.load(response)["articles"]), 1)
                 with urlopen(base + "/api/articles/" + str(self.id)) as response:
                     self.assertIn("Hello", json.load(response)["html"])
+                req = Request(base + "/api/source-action", data=json.dumps({"name": "BBC", "action": "move", "section": "Custom"}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
+                with urlopen(req) as response:
+                    self.assertEqual(response.status, 200)
+                self.assertEqual(self.db.subscriptions.find_one({"_id": "BBC"})["section"], "Custom")
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base + "/api/articles?offset=-1")
                 self.assertEqual(error.exception.code, 400)
@@ -129,6 +134,15 @@ class DashboardTest(unittest.TestCase):
             self.data.add_source("Other", "https://example.org/rss")
         with self.assertRaises(ValueError):
             self.data.add_source("Bad", "file:///etc/passwd")
+
+    def test_move_delete_subscription(self):
+        self.data.change_source("BBC", "move", "New section")
+        self.assertIn("BBC", [s["name"] for g in self.data.sources()["groups"] if g["name"] == "New section" for s in g["sources"]])
+        self.data.change_source("BBC", "delete")
+        self.assertNotIn("BBC", [s["name"] for g in self.data.sources()["groups"] for s in g["sources"]])
+        self.assertEqual(self.data.sources()["total"], 1)
+        self.assertIsNotNone(self.data.detail(str(self.id)))
+        self.assertFalse(self.db.subscriptions.find_one({"_id": "BBC"}))
 
     def test_source_import_job(self):
         from unittest.mock import patch

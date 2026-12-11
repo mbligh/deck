@@ -22,12 +22,7 @@ ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/cs
           "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 PROJECTION = {k: 1 for k in ("title", "summary", "sources", "url", "time", "inserted")}
 VISIBLE_ARTICLES = {"download.status": "succeeded"}
-GROUPS = {
-    "News": ["BBC", "Bloomberg", "Economist", "Economist Science",
-             "Economist Report", "Wall Street Journal"],
-    "Technology": ["Slashdot"],
-    "Other": ["Car Talk", "LiveAuctioneers"],
-}
+DEFAULT_SECTIONS = ("News", "Technology", "Other", "Other sources")
 TAGS = set("p h1 h2 h3 h4 h5 h6 blockquote pre code ul ol li dl dt dd strong b em i u s br hr a img figure figcaption table caption thead tbody tfoot tr th td sub sup div span".split())
 DROP = set("script style iframe object embed svg math form input button select textarea template noscript video audio".split())
 VOID = {"img", "br", "hr"}
@@ -105,16 +100,32 @@ class DashboardData:
     def sources(self):
         counts = {r["_id"]: r["count"] for r in self.articles.aggregate([
             {"$match": VISIBLE_ARTICLES}, {"$unwind": "$sources"}, {"$group": {"_id": "$sources", "count": {"$sum": 1}}}])}
-        names = {s.name for s in deck.configured_sources(self.db)} | set(counts)
-        groups = []
-        for group, members in GROUPS.items():
-            included = sorted(names.intersection(members))
-            names.difference_update(included)
-            if included:
-                groups.append({"name": group, "sources": [{"name": n, "count": counts.get(n, 0)} for n in included]})
-        if names:
-            groups.append({"name": "Other sources", "sources": [{"name": n, "count": counts.get(n, 0)} for n in sorted(names)]})
-        return {"total": self.articles.count_documents(VISIBLE_ARTICLES), "groups": groups}
+        groups = {}
+        for source in deck.configured_sources(self.db):
+            groups.setdefault(source.section, []).append({"name": source.name, "count": counts.get(source.name, 0)})
+        order = sorted(groups, key=lambda name: (DEFAULT_SECTIONS.index(name) if name in DEFAULT_SECTIONS else len(DEFAULT_SECTIONS), name.casefold()))
+        return {"total": self.articles.count_documents(VISIBLE_ARTICLES),
+                "groups": [{"name": name, "sources": groups[name]} for name in order],
+                "sections": list(dict.fromkeys([*DEFAULT_SECTIONS, *order]))}
+
+    def change_source(self, name, action, section=None):
+        if not isinstance(name, str) or not name:
+            raise ValueError("Invalid source name")
+        with self.job_lock:
+            if action == "delete":
+                if self.jobs.get(name, {}).get("status") in ("indexing", "downloading"):
+                    raise ValueError("Wait for the current import to finish before deleting")
+                result = self.db.subscriptions.delete_one({"_id": name})
+                found = result.deleted_count
+            elif action == "move":
+                if not isinstance(section, str) or not section.strip() or len(section) > 100 or any(ord(c) < 32 for c in section):
+                    raise ValueError("Invalid section name")
+                found = self.db.subscriptions.update_one({"_id": name}, {"$set": {"section": section.strip()}}).matched_count
+            else:
+                raise ValueError("Invalid source action")
+            if not found:
+                raise ValueError("Source not found")
+        return {"name": name}
 
     def add_source(self, name, url):
         if not isinstance(url, str) or len(url) > 2048 or not safe_url(url.strip()):
@@ -131,9 +142,9 @@ class DashboardData:
             if any(s.name.casefold() == name.casefold() or
                    any(pipeline.normalize_url(u) == url for u in s.urls) for s in configured):
                 raise ValueError("Source name or URL already exists")
-            self.db.rss_sources.create_index("url", unique=True)
+            self.db.subscriptions.create_index("urls", unique=True)
             try:
-                self.db.rss_sources.insert_one({"_id": name, "url": url})
+                self.db.subscriptions.insert_one({"_id": name, "urls": [url], "format": "RSS", "section": "Other sources", "time_enabled": True})
             except DuplicateKeyError:
                 raise ValueError("Source name or URL already exists") from None
             self.jobs[name] = {"status": "indexing"}
@@ -203,7 +214,7 @@ def make_handler(data):
             self.respond(status, json.dumps(value, ensure_ascii=False).encode())
 
         def do_POST(self):
-            if self.path != "/api/sources":
+            if self.path not in ("/api/sources", "/api/source-action"):
                 return self.json(404, {"error": "Not found"})
             # JSON-only same-origin requests; reject cross-site browser writes.
             if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
@@ -217,6 +228,8 @@ def make_handler(data):
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError("Invalid request")
+                if self.path == "/api/source-action":
+                    return self.json(200, data.change_source(body.get("name"), body.get("action"), body.get("section")))
                 return self.json(202, data.add_source(body.get("name", ""), body.get("url")))
             except (ValueError, UnicodeError) as exc:
                 return self.json(400, {"error": str(exc)})

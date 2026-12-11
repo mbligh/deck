@@ -44,3 +44,7 @@ a { color: #86b9eb; }
 .add-source { padding: 2px 7px; border-bottom: 1px solid var(--edge); }
 .source-add-button { font-size: 20px; line-height: 24px; width: 28px; text-align: center; color: #a6c9e8; }
 .source-add-button:disabled { opacity: .5; cursor: default; }
+
+.source-menu { position: fixed; z-index: 10; min-width: 145px; max-height: 90vh; overflow: auto; padding: 5px; background: #202328; border: 1px solid var(--edge); box-shadow: 0 4px 14px #0008; }
+.source-menu button { display: block; width: 100%; padding: 5px 9px; }
+.source-menu .meta { padding: 4px 9px; }

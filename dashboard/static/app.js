@@ -24,6 +24,40 @@ function dateLabel(value) {
 function metadata(a) { return [a.sources.join(", "), dateLabel(a.date)].filter(Boolean).join(" · "); }
 let filter = [], offset = 0, listVersion = 0, detailVersion = 0;
 let selectedSource, selectedItem;
+let sections = [], sourceMenu;
+function closeSourceMenu() { sourceMenu?.remove(); sourceMenu = null; }
+document.addEventListener('click', closeSourceMenu);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSourceMenu(); });
+function showSourceMenu(e, name, currentSection) {
+    e.preventDefault();
+    closeSourceMenu();
+    const menu = element('div', null, 'source-menu');
+    sourceMenu = menu;
+    async function change(action, section) {
+        closeSourceMenu();
+        try {
+            const response = await fetch('/api/source-action', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, action, section})});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'HTTP ' + response.status);
+            await loadSources(null, true);
+        } catch (err) { window.alert(err.message); }
+    }
+    menu.append(element('div', 'Move to section', 'meta'));
+    for (const section of sections.filter(s => s !== currentSection)) {
+        const b = element('button', section);
+        b.onclick = () => change('move', section);
+        menu.append(b);
+    }
+    const create = element('button', 'New section…');
+    create.onclick = () => { const name = window.prompt('Section name:'); if (name?.trim()) change('move', name.trim()); };
+    const del = element('button', 'Delete feed');
+    del.onclick = () => { if (window.confirm('Remove subscription to ' + name + '? Downloaded articles will be kept.')) change('delete'); };
+    menu.append(create, del);
+    document.body.append(menu);
+    menu.style.left = Math.max(0, Math.min(e.clientX, innerWidth - menu.offsetWidth)) + 'px';
+    menu.style.top = Math.max(0, Math.min(e.clientY, innerHeight - menu.offsetHeight)) + 'px';
+}
+
 function sourceButton(label, count, names) {
     const b = element("button", null, "source");
     b.append(element("span", label, "source-label"), element("span", count, "count"));
@@ -96,6 +130,7 @@ function addSourceControl() {
 async function loadSources(selectName = null, reload = false) {
     try {
         const data = await api("/api/sources");
+        sections = data.sections;
         const all = sourceButton("All articles", data.total, []);
         const control = sources.querySelector(".add-source") || addSourceControl();
         const previous = [...filter];
@@ -110,6 +145,7 @@ async function loadSources(selectName = null, reload = false) {
             if (!selectName && JSON.stringify(groupButton.sourceNames) === JSON.stringify(previous)) preferred = groupButton;
             for (const s of group.sources) {
                 const b = sourceButton(s.name, s.count, [s.name]);
+                b.oncontextmenu = e => showSourceMenu(e, s.name, group.name);
                 folder.append(b);
                 if (s.name === selectName || (!selectName && previous.length === 1 && previous[0] === s.name)) preferred = b;
             }
