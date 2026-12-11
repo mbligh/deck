@@ -20,6 +20,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
           "/app.js": ("app.js", "text/javascript")}
 PROJECTION = {k: 1 for k in ("title", "summary", "sources", "url", "time", "inserted")}
+VISIBLE_ARTICLES = {"download.status": "succeeded"}
 GROUPS = {
     "News": ["BBC", "Bloomberg", "Economist", "Economist Science",
              "Economist Report", "Wall Street Journal"],
@@ -102,7 +103,7 @@ class DashboardData:
 
     def sources(self):
         counts = {r["_id"]: r["count"] for r in self.articles.aggregate([
-            {"$unwind": "$sources"}, {"$group": {"_id": "$sources", "count": {"$sum": 1}}}])}
+            {"$match": VISIBLE_ARTICLES}, {"$unwind": "$sources"}, {"$group": {"_id": "$sources", "count": {"$sum": 1}}}])}
         names = {s.name for s in deck.configured_sources(self.db)} | set(counts)
         groups = []
         for group, members in GROUPS.items():
@@ -112,7 +113,7 @@ class DashboardData:
                 groups.append({"name": group, "sources": [{"name": n, "count": counts.get(n, 0)} for n in included]})
         if names:
             groups.append({"name": "Other sources", "sources": [{"name": n, "count": counts.get(n, 0)} for n in sorted(names)]})
-        return {"total": self.articles.count_documents({}), "groups": groups}
+        return {"total": self.articles.count_documents(VISIBLE_ARTICLES), "groups": groups}
 
     def add_source(self, name, url):
         if not isinstance(url, str) or len(url) > 2048 or not safe_url(url.strip()):
@@ -155,7 +156,9 @@ class DashboardData:
             return dict(self.jobs.get(name, {"status": "unknown"}))
 
     def list(self, sources, offset):
-        query = {"sources": {"$in": sources}} if sources else {}
+        query = dict(VISIBLE_ARTICLES)
+        if sources:
+            query["sources"] = {"$in": sources}
         # Project before sorting: raw/cooked HTML can exceed Atlas's sort memory cap.
         rows = list(self.articles.aggregate([
             {"$match": query},
@@ -169,7 +172,7 @@ class DashboardData:
     def detail(self, identifier):
         if not ObjectId.is_valid(identifier):
             return None
-        row = self.articles.find_one({"_id": ObjectId(identifier)}, {
+        row = self.articles.find_one({"_id": ObjectId(identifier), **VISIBLE_ARTICLES}, {
             **PROJECTION, "cooked": 1, "parse.html": 1, "parse.status": 1,
             "download.final_url": 1})
         if row is None:

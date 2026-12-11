@@ -111,6 +111,16 @@ class QueueTests(unittest.TestCase):
         self.source.entries = [deck.Entry(self.source, "2", "Audio", link="https://www.bbc.co.uk/sounds/play/123")]
         self.assertEqual(p.index_entries(self.source, self.db), 0)
 
+    def test_bbc_publication_metadata_removed(self):
+        raw = b'<article><div data-testid="metadata"><ul><li><div class="visually-hidden">Published</div><time data-testid="timestamp">10 December 2026</time></li></ul></div><p>Real article.</p><ul><li>Actual fact</li></ul></article>'
+        with patch.object(p.trafilatura, "extract", return_value="<p>Real article.</p>") as extract:
+            p.BBCDownloader().parse_html(raw)
+        cleaned = extract.call_args.args[0]
+        self.assertNotIn("Published", cleaned)
+        self.assertNotIn("10 December", cleaned)
+        self.assertIn("Real article.", cleaned)
+        self.assertIn("Actual fact", cleaned)
+
     def test_clean_paragraphs(self):
         result = p.parse_html(b"<article><button>Share</button><p>Save</p><p>Real <a>article</a> text.</p></article>")
         self.assertIn("Real", result["cooked"])

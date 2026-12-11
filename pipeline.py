@@ -68,6 +68,15 @@ class Downloader:
 
 
 class BBCDownloader(Downloader):
+    def parse_html(self, raw):
+        # Publication dates are already displayed by Deck. BBC exposes a
+        # visually hidden label that Trafilatura otherwise retains alone.
+        soup = BeautifulSoup(raw, "html.parser")
+        for node in soup.select('[data-testid="metadata"]'):
+            if node.select_one('time[data-testid="timestamp"]'):
+                node.decompose()
+        return parse_html(str(soup))
+
     def accept_url(self, url):
         path = urlsplit(url).path
         return path != "/iplayer" and not path.startswith(("/iplayer/", "/sounds/", "/audio/", "/programmes/", "/news/videos/"))

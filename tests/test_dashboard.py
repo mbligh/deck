@@ -17,6 +17,7 @@ class DashboardTest(unittest.TestCase):
             "title": "Example &amp; news", "sources": ["BBC", "Slashdot"],
             "url": "https://example.org/news/a", "summary": "<p>Summary</p>",
             "time": datetime.now(timezone.utc), "raw_html": b"private",
+            "download": {"status": "succeeded"},
             "cooked": '<p>Hello <a href="/b">world</a></p><script>bad()</script>'
         }).inserted_id
         self.data = DashboardData(self.db)
@@ -29,6 +30,19 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(row["title"], "Example & news")
         self.assertNotIn("raw_html", row)
         self.assertNotIn("cooked", row)
+
+    def test_pending_downloads_hidden(self):
+        for status in ("pending", "retry", "downloading", "failed", None):
+            row = {"title": "Not ready", "sources": ["BBC"]}
+            if status:
+                row["download"] = {"status": status}
+            identifier = self.db.articles.insert_one(row).inserted_id
+            self.assertIsNone(self.data.detail(str(identifier)))
+        self.assertEqual(self.data.sources()["total"], 1)
+        bbc = next(s for g in self.data.sources()["groups"] for s in g["sources"] if s["name"] == "BBC")
+        self.assertEqual(bbc["count"], 1)
+        self.assertEqual(len(self.data.list([], 0)["articles"]), 1)
+        self.assertEqual(len(self.data.list(["BBC"], 0)["articles"]), 1)
 
     def test_list_projects_before_sort(self):
         from unittest.mock import patch
