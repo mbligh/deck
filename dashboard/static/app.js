@@ -24,6 +24,7 @@ function dateLabel(value) {
 function metadata(a) { return [a.sources.join(", "), dateLabel(a.date)].filter(Boolean).join(" · "); }
 let filter = [], offset = 0, listVersion = 0, detailVersion = 0;
 let selectedSource, selectedItem;
+let loadingList = false, crossingFeed = false;
 let readWrites = Promise.resolve();
 let viewRead = false;
 
@@ -118,14 +119,15 @@ function sourceButton(label, count, names) {
     const b = element("button", null, "source");
     b.append(element("span", label, "source-label"), element("span", count, "count"));
     b.sourceNames = names;
-    b.onclick = () => {
-        selectedSource?.classList.remove("selected");
-        selectedSource = b;
-        b.classList.add("selected");
-        filter = names;
-        loadList();
-    };
+    b.onclick = () => selectSource(b);
     return b;
+}
+function selectSource(button, markFirst = false) {
+    selectedSource?.classList.remove("selected");
+    selectedSource = button;
+    button.classList.add("selected");
+    filter = button.sourceNames;
+    return loadList(false, markFirst);
 }
 let adding = false;
 function chooseFeed(feeds, warnings) {
@@ -319,7 +321,7 @@ async function loadSources(selectName = null, reload = false) {
         } else { throw err; }
     }
 }
-async function loadList(append = false) {
+async function loadList(append = false, markFirst = false) {
     if (!append) {
         listVersion++;
         detailVersion++;
@@ -330,6 +332,7 @@ async function loadList(append = false) {
         articles.scrollTop = 0;
     }
     const version = listVersion;
+    loadingList = true;
     await readWrites;
     if (version !== listVersion) return;
     const query = new URLSearchParams({offset: String(offset), view_read: viewRead ? "1" : "0"});
@@ -338,7 +341,10 @@ async function loadList(append = false) {
         const data = await api("/api/articles?" + query);
         if (version !== listVersion) return;
         if (!append) articles.replaceChildren();
-        if (!data.articles.length && !append) return message(articles, "No articles.");
+        if (!data.articles.length && !append) {
+            message(articles, "No articles.");
+            return null;
+        }
         let first;
         for (const a of data.articles) {
             const b = element("button", null, "item");
@@ -360,9 +366,9 @@ async function loadList(append = false) {
         }
         if (!append && first) {
             selectItem(first);
-            loadDetail(first.articleId, false);
+            loadDetail(first.articleId, markFirst);
         }
-        return first;
+        return first || null;
     } catch (err) {
         if (version !== listVersion) return;
         if (!append) message(articles, "Cannot load articles: " + err.message);
@@ -371,6 +377,8 @@ async function loadList(append = false) {
             retry.onclick = () => { retry.remove(); loadList(true); };
             articles.append(retry);
         }
+    } finally {
+        if (version === listVersion) loadingList = false;
     }
 }
 async function loadDetail(id, mark = false) {
@@ -421,14 +429,52 @@ async function loadDetail(id, mark = false) {
         if (version === detailVersion) message(reader, "Cannot load article: " + err.message);
     }
 }
-// Navigate the current source/group from any pane, without scrolling the reader.
+// Continue in sidebar feed order, not through overlapping "All ..." lists.
+// A folder aggregate advances past its member feeds; All articles has no successor.
+function nextFeed(current) {
+    if (!current) return null;
+    const feeds = Array.from(sources.querySelectorAll(".source[data-feed]"));
+    let last = current;
+    if (!current.hasAttribute("data-feed")) {
+        const folder = current.closest("details.feed-folder");
+        if (!folder) return null;
+        last = Array.from(folder.querySelectorAll(".source[data-feed]")).at(-1);
+    }
+    const index = feeds.indexOf(last);
+    if (index < 0) return null;
+    return feeds.slice(index + 1).find(b => !b.hidden && !b.closest("details.feed-folder")?.hidden) || null;
+}
+async function advanceFeed() {
+    crossingFeed = true;
+    try {
+        let version = listVersion;
+        await readWrites;
+        if (version !== listVersion) return;
+        let button;
+        while ((button = nextFeed(selectedSource))) {
+            const folder = button.closest("details.feed-folder");
+            if (folder) folder.open = true;
+            button.scrollIntoView({block: "nearest", inline: "nearest"});
+            const pending = selectSource(button, true);
+            version = listVersion;
+            const first = await pending;
+            if (version !== listVersion || selectedSource !== button) return;
+            // A stale sidebar count can point at an empty list. Continue past it,
+            // but stop on a failed request rather than silently skipping articles.
+            if (first !== null) return;
+        }
+    } finally {
+        crossingFeed = false;
+    }
+}
+// Navigate from any pane, without scrolling the reader.
 document.addEventListener("keydown", async e => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
         e.target.closest("input, textarea, select, [contenteditable=true]")) return;
     e.preventDefault();
+    if (loadingList || crossingFeed) return;
     const items = Array.from(articles.querySelectorAll(".item"));
-    if (!items.length) return;
     const index = items.indexOf(selectedItem);
     const direction = e.key === "ArrowDown" ? 1 : -1;
     let nextIndex = index < 0 ? 0 : index + direction;
@@ -442,12 +488,16 @@ document.addEventListener("keydown", async e => {
         select(next);
     } else if (e.key === "ArrowDown") {
         const more = articles.querySelector(".more");
-        if (!more) return;
-        const version = listVersion;
-        const previous = selectedItem;
-        more.remove();
-        const first = await loadList(true);
-        if (first && version === listVersion && previous === selectedItem) select(first);
+        if (more) {
+            const version = listVersion;
+            const previous = selectedItem;
+            more.remove();
+            const first = await loadList(true);
+            if (version !== listVersion || previous !== selectedItem) return;
+            if (first) return select(first);
+            if (first !== null || articles.querySelector(".more")) return;
+        }
+        await advanceFeed();
     }
 });
 function resize(pane, width) {
