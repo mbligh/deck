@@ -126,3 +126,13 @@ cooked HTML, safely supports historical parse.html, or shows the RSS summary
 and an unavailable notice. Raw HTML is never returned. Remote HTTP(S) images
 load directly in the browser without a referrer; publishers can still see
 the browser IP. All state is transient; no read/unread, saved state or writes.
+
+## Reprocessing downloaded articles
+
+`./reparse Slashdot`, `./reparse BBC`, or `./reparse --all` regenerate
+cooked HTML and Markdown from stored raw_html without network downloads.
+Use `--dry-run` to list candidates or `--limit N` to bound processing.
+Only successfully downloaded BSON HTML is eligible. Previous derived fields
+are replaced atomically; failures clear stale derived fields and record the
+parse error. Download state and raw HTML remain unchanged. Concurrent changes
+to the parse or download state cause the update to be skipped and reported.

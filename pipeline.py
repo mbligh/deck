@@ -380,19 +380,44 @@ def download_one(db, candidate, policy, session):
         release_site(db, key, token, delay)
 
 
+def parse_article(db, article):
+    """Regenerate derived fields atomically, without touching download state."""
+    try:
+        fields = downloader_for(article["download"].get("final_url") or article["url"]).parse_html(article["raw_html"])
+    except Exception as exc:
+        fields = {"parse.status": "failed", "parse.error": type(exc).__name__}
+    fields["parse.completed"] = now()
+    unset = {"parse.text": "", "parse.html": "", "parse.error": ""}
+    if "cooked" not in fields:
+        unset.update(cooked="", markdown="")
+        unset.pop("parse.error", None)
+    # Do not overwrite a concurrent parse or changed download.
+    guard = {"_id": article["_id"], "download": article["download"],
+             "parse": article["parse"] if "parse" in article else {"$exists": False}}
+    result = db.articles.update_one(guard, {"$set": fields, "$unset": unset})
+    return fields["parse.status"] if result.matched_count else "changed"
+
+
 def parse_pending(db, query=None):
     for article in db.articles.find({"download.status": "succeeded", "parse.status": "pending", **(query or {})}):
-        try:
-            fields = downloader_for(article["download"].get("final_url") or article["url"]).parse_html(article["raw_html"])
-        except Exception as exc:
-            fields = {"parse.status": "failed", "parse.error": type(exc).__name__}
-        fields["parse.completed"] = now()
-        unset = {"parse.text": "", "parse.html": "", "parse.error": ""}
-        if "cooked" not in fields:
-            unset["cooked"] = ""
-            unset["markdown"] = ""
-            unset.pop("parse.error", None)
-        db.articles.update_one({"_id": article["_id"], "parse.status": "pending"}, {"$set": fields, "$unset": unset})
+        parse_article(db, article)
+
+
+def reparse(db, sources=None, *, dry_run=False, limit=None):
+    """Reprocess stored HTML, including previously completed or failed parses."""
+    query = {"download.status": "succeeded", "raw_html": {"$type": "binData"}}
+    if sources:
+        query["sources"] = {"$in": sources}
+    projection = {"url": 1} if dry_run else {"url": 1, "raw_html": 1, "download": 1, "parse": 1}
+    cursor = db.articles.find(query, projection).sort([("inserted", 1), ("_id", 1)])
+    if limit is not None:
+        cursor = cursor.limit(limit)
+    counts = {"succeeded": 0, "failed": 0, "changed": 0, "preview": 0}
+    for article in cursor:
+        status = "preview" if dry_run else parse_article(db, article)
+        counts[status] += 1
+        print(f"REPARSE {status.upper()} {article['url']}", flush=True)
+    return counts
 
 
 def download(db, sources=None, *, dry_run=False, limit=100, policy=None):

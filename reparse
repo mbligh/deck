@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Re-extract stored articles without downloading them again."""
+import argparse
+import sys
+
+import deck
+import pipeline
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sources", nargs="*")
+    parser.add_argument("--source", action="append", default=[], choices=deck.source_lookup)
+    parser.add_argument("--all", action="store_true", help="Reparse every downloaded article")
+    parser.add_argument("--dry-run", action="store_true", help="List matching articles without writing")
+    parser.add_argument("--limit", type=int, help="Maximum number of articles to process")
+    args = parser.parse_args(argv)
+    sources = list(dict.fromkeys(args.sources + args.source))
+    if args.all == bool(sources):
+        parser.error("Specify sources or --all, not both")
+    if set(sources) - deck.source_lookup.keys():
+        parser.error("Unknown source")
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be positive")
+    try:
+        db = deck.get_database()
+        db.command("ping")
+        counts = pipeline.reparse(db, sources, dry_run=args.dry_run, limit=args.limit)
+        print("Reparse: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+        return int(bool(counts["failed"] or counts["changed"]))
+    except Exception as exc:
+        print(f"Reparse failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

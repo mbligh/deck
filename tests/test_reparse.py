@@ -1,0 +1,50 @@
+import unittest
+from unittest.mock import patch
+import mongomock
+import pipeline
+
+
+class ReparseTests(unittest.TestCase):
+    def setUp(self):
+        self.db = mongomock.MongoClient().deck
+        self.raw = b"<html><p>Article</p></html>"
+        self.id = self.db.articles.insert_one({
+            "url": "https://example.com/article", "sources": ["Slashdot"],
+            "raw_html": self.raw, "download": {"status": "succeeded", "attempts": 1},
+            "parse": {"status": "succeeded", "html": "<p>Legacy</p>"}
+        }).inserted_id
+
+    def test_reparse(self):
+        before = self.db.articles.find_one()
+        with patch.object(pipeline.trafilatura, "extract", return_value="<p>New article</p>"):
+            counts = pipeline.reparse(self.db, ["Slashdot"])
+        self.assertEqual(counts["succeeded"], 1)
+        after = self.db.articles.find_one()
+        self.assertEqual(after["cooked"], "<p>New article</p>")
+        self.assertEqual(after["markdown"], "New article")
+        self.assertNotIn("html", after["parse"])
+        self.assertEqual(before["download"], after["download"])
+        self.assertEqual(before["raw_html"], after["raw_html"])
+
+    def test_preview_and_scope(self):
+        before = self.db.articles.find_one()
+        self.assertEqual(pipeline.reparse(self.db, ["BBC"])["succeeded"], 0)
+        self.assertEqual(pipeline.reparse(self.db, dry_run=True)["preview"], 1)
+        self.assertEqual(self.db.articles.find_one(), before)
+
+    def test_failure(self):
+        self.db.articles.update_one({}, {"$set": {"cooked": "old", "markdown": "old"}})
+        with patch.object(pipeline.trafilatura, "extract", return_value=None):
+            self.assertEqual(pipeline.reparse(self.db)["failed"], 1)
+        row = self.db.articles.find_one()
+        self.assertNotIn("cooked", row)
+        self.assertNotIn("markdown", row)
+        self.assertEqual(row["parse"]["status"], "failed")
+        self.assertEqual(row["raw_html"], self.raw)
+
+    def test_concurrent_parse(self):
+        before = self.db.articles.find_one()
+        self.db.articles.update_one({}, {"$set": {"parse.status": "failed"}})
+        with patch.object(pipeline.trafilatura, "extract", return_value="<p>New</p>"):
+            self.assertEqual(pipeline.parse_article(self.db, before), "changed")
+        self.assertNotIn("cooked", self.db.articles.find_one())
