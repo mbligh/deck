@@ -189,3 +189,5 @@ The + control accepts a direct RSS/Atom URL, website URL or publication name. Di
 Article preprocessing resolves HTML URL attributes (including image srcset candidates) against the final downloaded article URL or the document’s HTTP(S) base URL, preserving query strings and fragments. Unambiguous two-row single-image caption layout tables become semantic figures before extraction; data tables are left intact. The same pipeline runs during download and reparse.
 
 Legacy article markup that separates prose with consecutive BR elements is normalized into paragraphs in inline-only flow containers, including old FONT wrappers. Single line breaks, image-only runs, inline links and formatting are retained; existing paragraphs and structured/block content are left untouched.
+
+Normalize lazy-loaded image placeholders using data-src/data-lazy-src/data-original, retaining real src attributes. For a unique semantic primary article, move a single leading figure into its explicitly marked article body when not already present. Require Trafilatura 2.4 or later for corrected nested inline link extraction.

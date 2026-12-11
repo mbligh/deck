@@ -4,5 +4,6 @@ beautifulsoup4>=4.12,<5
 requests>=2.32,<3
 python-dateutil>=2.9,<3
 pytz
-trafilatura>=2,<3
+trafilatura>=2.4,<3
 markdownify>=0.11,<2
+

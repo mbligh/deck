@@ -611,16 +611,55 @@ def normalize_image_tables(soup):
         table.replace_with(figure)
 
 
+def normalize_lazy_images(soup):
+    """Promote lazy image URLs when the normal source is absent or a placeholder."""
+    for img in soup.find_all("img"):
+        src = (img.get("src") or "").strip()
+        if src and not src.lower().startswith("data:"):
+            continue
+        for attr in ("data-src", "data-lazy-src", "data-original"):
+            value = (img.get(attr) or "").strip()
+            try:
+                parts = urlsplit(value)
+            except ValueError:
+                continue
+            if value and parts.scheme in ("", "http", "https") and not value.startswith("#"):
+                img["src"] = value
+                if img.get("data-srcset"):
+                    img["srcset"] = img["data-srcset"]
+                break
+
+
+def normalize_featured_image(article):
+    """Bring a unique leading article figure into its explicitly marked body."""
+    bodies = article.select('[itemprop="articleBody"], .entry-content, .article-body, .post-content')
+    if len(bodies) != 1 or bodies[0].parent is not article:
+        return
+    body = bodies[0]
+    figures = [node for node in body.find_previous_siblings("figure")
+               if len(node.find_all("img")) == 1 and node.img.get("src")]
+    if len(figures) != 1:
+        return
+    figure = figures[0]
+    src = figure.img["src"]
+    if src.startswith("data:") or any(img.get("src") == src for img in body.find_all("img")):
+        return
+    body.insert(0, figure.extract())
+
+
 def parse_html(raw, *, fallback_selector=None, base_url=None):
     # Remove common interactive and visually hidden elements before extraction.
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()
+    normalize_lazy_images(soup)
     absolutize_references(soup, base_url)
     normalize_image_tables(soup)
     normalize_break_paragraphs(soup)
     normalize_paragraphs(soup)
     candidate = primary_article(soup)
+    if candidate is not None:
+        normalize_featured_image(candidate)
     def extract(node):
         cooked = trafilatura.extract(
             str(node), output_format="html", favor_precision=True, include_formatting=True,

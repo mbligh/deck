@@ -198,6 +198,44 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(soup.video["poster"], "https://example.com/assets/poster.jpg")
         self.assertEqual(soup.blockquote["cite"], "https://example.com/quote")
 
+    def test_lazy_image_normalization(self):
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup('<img src="data:image/gif;base64,AAAA" data-src="/photo.jpg" data-srcset="/photo.jpg 1x, /large.jpg 2x"><img src="/real.jpg" data-src="/other.jpg"><img data-lazy-src="/lazy.jpg"><img src="data:image/png;base64,AAAA" data-src="javascript:bad">', "html.parser")
+        p.normalize_lazy_images(soup)
+        p.absolutize_references(soup, "https://example.com/news/item")
+        images = soup.find_all("img")
+        self.assertEqual(images[0]["src"], "https://example.com/photo.jpg")
+        self.assertEqual(images[0]["srcset"], "https://example.com/photo.jpg 1x, https://example.com/large.jpg 2x")
+        self.assertEqual(images[1]["src"], "https://example.com/real.jpg")
+        self.assertEqual(images[2]["src"], "https://example.com/lazy.jpg")
+        self.assertTrue(images[3]["src"].startswith("data:"))
+
+    def test_featured_image_extraction(self):
+        raw = """<html><body><main><article><header><h1>News</h1></header>
+            <figure><img src="data:image/gif;base64,AAAA" data-src="/cover.jpg"></figure>
+            <div class="entry-content"><p>The article describes a new television show and its cast.
+            The story includes several well-known actors and writers. The first season was successful
+            and has attracted a large international audience.</p>
+            <p>The producers discuss the <em>‘<a href="/show">previous show</a>’</em>
+            and explain their plans for the next season in considerable detail.</p></div>
+            </article></main></body></html>"""
+        result = p.parse_html(raw, base_url="https://example.com/news/item")
+        self.assertIn("https://example.com/cover.jpg", result["cooked"])
+        self.assertIn("https://example.com/cover.jpg", result["markdown"])
+        self.assertIn("previous show", result["markdown"])
+
+    def test_featured_image_ambiguous_or_duplicate(self):
+        from bs4 import BeautifulSoup
+        for markup in (
+            '<figure><img src="a.jpg"></figure><figure><img src="b.jpg"></figure><div class="entry-content"><p>Text</p></div>',
+            '<figure><img src="a.jpg"></figure><div class="entry-content"><img src="a.jpg"><p>Text</p></div>',
+            '<figure><img src="a.jpg"></figure><div><p>Unmarked body</p></div>',
+        ):
+            soup = BeautifulSoup("<article>" + markup + "</article>", "html.parser")
+            before = str(soup)
+            p.normalize_featured_image(soup.article)
+            self.assertEqual(str(soup), before)
+
     def test_image_caption_layout_table(self):
         from bs4 import BeautifulSoup
         raw = """<html><body><article><p>Introductory article text explaining the topic in some detail.</p>
