@@ -5,6 +5,8 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, urljoin, unquote_plus, parse_qs
 from uuid import uuid4
 import json
+import gzip
+import io
 import re
 import time
 import subprocess
@@ -143,7 +145,7 @@ class YouTubeDownloader(Downloader):
 def store_youtube(db, article, guard):
     fields = YouTubeDownloader().fields(article)
     return db.articles.update_one(guard, {"$set": fields, "$unset": {
-        "raw_html": "", "download.token": "", "download.lease_until": "",
+        "raw_html": "", "raw_html_encoding": "", "download.token": "", "download.lease_until": "",
         "download.next_attempt": "", "parse.error": "", "parse.html": "", "parse.text": ""}})
 
 
@@ -741,6 +743,78 @@ def parse_html(raw, *, fallback_selector=None, base_url=None):
 
 
 
+RAW_ENCODING = "gzip-clean-html-v1"
+
+
+def pack_raw_html(raw):
+    """Retain HTML structure and JSON data, not executable code or CSS."""
+    soup = BeautifulSoup(raw, "html.parser")
+    for node in soup.find_all("script"):
+        mime = (node.get("type") or "").split(";", 1)[0].strip().lower()
+        if mime != "application/json" and not mime.endswith("+json"):
+            node.decompose()
+    for node in soup.find_all("style"):
+        node.decompose()
+    # UTF-8 serialization updates any original charset declaration.
+    return gzip.compress(soup.encode("utf-8"), compresslevel=6, mtime=0)
+
+
+def unpack_raw_html(article):
+    raw = article["raw_html"]
+    encoding = article.get("raw_html_encoding")
+    if encoding is None:
+        return raw  # Legacy uncompressed BSON binary.
+    if encoding != RAW_ENCODING:
+        raise ValueError("Unknown stored HTML encoding")
+    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+        decoded = stream.read(4 * MAX_BYTES + 1)
+    if len(decoded) > 4 * MAX_BYTES:
+        raise ValueError("Stored HTML exceeds decompression limit")
+    return decoded
+
+
+def compact_raw_html(db, sources=None, *, dry_run=False, limit=None):
+    """Shrink legacy HTML in place without changing derived content or read state."""
+    query = {"download.status": "succeeded", "raw_html": {"$type": "binData"},
+             "raw_html_encoding": {"$exists": False}}
+    if sources:
+        query["sources"] = {"$in": sources}
+    stages = [{"$match": query}, {"$project": {"url": 1, "inserted": 1}},
+              {"$sort": {"inserted": 1, "_id": 1}}]
+    if limit is not None:
+        stages.append({"$limit": limit})
+    counts = {"compacted": 0, "failed": 0, "changed": 0, "preview": 0, "bytes_saved": 0}
+    for candidate in list(db.articles.aggregate(stages)):
+        if dry_run:
+            counts["preview"] += 1
+            continue
+        article = db.articles.find_one({"_id": candidate["_id"], **query},
+                                       {"url": 1, "raw_html": 1, "download": 1, "summary": 1})
+        if article is None:
+            counts["changed"] += 1
+            continue
+        try:
+            guard = {"_id": article["_id"], "download": article["download"],
+                     "raw_html_encoding": {"$exists": False}}
+            if youtube_video_id(article["url"]):
+                result = store_youtube(db, article, guard)
+                saved = len(article["raw_html"])
+            else:
+                packed = pack_raw_html(article["raw_html"])
+                result = db.articles.update_one(guard, {"$set": {
+                    "raw_html": packed, "raw_html_encoding": RAW_ENCODING}})
+                saved = len(article["raw_html"]) - len(packed)
+            if result.matched_count:
+                counts["compacted"] += 1
+                counts["bytes_saved"] += saved
+            else:
+                counts["changed"] += 1
+        except Exception as exc:
+            counts["failed"] += 1
+            print(f"COMPACT FAILED {candidate['url']}: {type(exc).__name__}: {exc}", file=sys.stderr)
+    return counts
+
+
 def download_one(db, candidate, policy, session):
     token = uuid4().hex
     url = candidate["url"]
@@ -787,6 +861,7 @@ def download_one(db, candidate, policy, session):
                 url = redirect
             else:
                 raise FetchFailure("Too many redirects", permanent=True)
+            packed = pack_raw_html(raw)
         except (requests.RequestException, FetchFailure, ValueError) as exc:
             extra = exc.delay if isinstance(exc, FetchFailure) else 0
             delay = max(delay, extra)
@@ -801,7 +876,7 @@ def download_one(db, candidate, policy, session):
             result = finish(db, article, token, {"download.status": "succeeded",
                      "download.completed": now(), "download.final_url": url,
                      "download.content_type": media, "download.error": None,
-                     "raw_html": raw, "parse.status": "pending"})
+                     "raw_html": packed, "raw_html_encoding": RAW_ENCODING, "parse.status": "pending"})
             release_site(db, key, token, delay)
             if result.modified_count:
                 parse_pending(db, {"_id": article["_id"]})
@@ -822,7 +897,7 @@ def parse_article(db, article):
         if not adapter.accept_url(url):
             fields = {"parse.status": "skipped", "parse.error": "Non-article media page"}
         else:
-            fields = adapter.parse_html(article["raw_html"], base_url=url)
+            fields = adapter.parse_html(unpack_raw_html(article), base_url=url)
     except Exception as exc:
         message = " ".join(str(exc).split())[:500]
         fields = {"parse.status": "failed", "parse.error": f"{type(exc).__name__}: {message}" if message else type(exc).__name__}
@@ -862,7 +937,7 @@ def reparse(db, sources=None, *, dry_run=False, limit=None):
             status = "preview"
         else:
             article = db.articles.find_one({"_id": candidate["_id"], **query},
-                {"url": 1, "summary": 1, "raw_html": 1, "download": 1, "parse": 1})
+                {"url": 1, "summary": 1, "raw_html": 1, "raw_html_encoding": 1, "download": 1, "parse": 1})
             status = parse_article(db, article) if article is not None else "changed"
         counts[status] += 1
         print(f"REPARSE {status.upper()} {candidate['url']}", flush=True)

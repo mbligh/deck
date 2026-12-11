@@ -38,12 +38,12 @@ configuration across workers. Each invocation works sequentially, scans past
 busy sites, and defers longer cooldowns to another invocation. No global
 cross-process concurrency cap is imposed.
 
-Raw HTML is stored as BSON binary (up to 4 MiB), with final URL and MIME type.
+Downloaded HTML (up to 4 MiB before preprocessing) is cleaned and gzip-compressed as BSON binary, with final URL and MIME type.
 Parsing is independent: pending, succeeded, failed, or skipped for known media.
 Successful downloads are saved before parsing; interrupted pending parsing is
 recovered on the next downloader run. Trafilatura extracts article HTML into the top-level `cooked` field, preserving
 formatting, links, images and tables where possible. Failed extraction omits
-`cooked`. The original `raw_html` BSON binary is unchanged. Both raw and cooked
+`cooked`. The stored `raw_html` BSON binary is unchanged by normal reparsing. Both raw and cooked
 HTML are untrusted; the dashboard sanitizes extracted HTML before rendering.
 
 ## Setup and commands
@@ -134,7 +134,7 @@ cooked HTML and Markdown from stored raw_html without network downloads.
 Use `--dry-run` to list candidates or `--limit N` to bound processing.
 Only successfully downloaded BSON HTML is eligible. Previous derived fields
 are replaced atomically; failures clear stale derived fields and record the
-parse error. Download state and raw HTML remain unchanged. Concurrent changes
+parse error. Download state and raw HTML remain unchanged for ordinary articles. Concurrent changes
 to the parse or download state cause the update to be skipped and reported.
 
 Article list queries explicitly project small metadata before sorting and pagination, avoiding Atlas's 32 MiB blocking-sort memory limit when raw and cooked HTML accumulate. Database errors log the MongoDB error code without exposing credentials or raw documents.
@@ -202,3 +202,19 @@ legacy raw HTML. The downloader handles already queued videos without network
 requests or site leases. Reparse can also convert legacy video records in place.
 Original links, source memberships and read state are preserved; thumbnails are
 not downloaded and no video is embedded.
+
+
+### Raw HTML storage compaction
+
+New downloads strip executable scripts and inline style blocks, preserving JSON
+script data (including JSON-LD and application/json), markup, attributes and
+noscript fallbacks. The cleaned UTF-8 HTML is gzip-compressed into BSON binary
+`raw_html` with `raw_html_encoding: gzip-clean-html-v1`. Readers decompress
+with a bounded output size; legacy records without the encoding field remain
+readable. The stored source is not an exact HTTP-response archive.
+
+Run `./reparse --all --compact-only` to migrate legacy records without any
+network downloads or article extraction. This is resumable and skips already
+compressed records; use `--dry-run` or `--limit N` to preview or batch it.
+Ordinary article metadata, cooked HTML, Markdown and read state are untouched.
+Deploy the updated parser to all workers before starting compaction.

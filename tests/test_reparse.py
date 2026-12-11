@@ -91,3 +91,32 @@ class ReparseTests(unittest.TestCase):
         self.assertIn("ValueError: No useful text", log.getvalue())
         self.assertEqual(self.db.articles.find_one()["parse"]["error"], "ValueError: No useful text")
 
+
+    def test_compaction_preserves_structure_and_reparse(self):
+        raw = (b'<html><head><style>.a{color:red}</style><script src="x.js"></script>'
+               b'<script type="application/ld+json">{"headline":"Article"}</script>'
+               b'<script id="__NEXT_DATA__" type="application/json">{"body":"data"}</script>'
+               b'</head><body><script>doSomething()</script><p class="a">Article '
+               b'<a href="/x">link</a></p><noscript><img src="/fallback.jpg"></noscript></body></html>')
+        self.db.articles.update_one({}, {"$set": {"raw_html": raw, "cooked": "existing", "read_seq": {"Slashdot": 3}}})
+        before = self.db.articles.find_one()
+        self.assertEqual(pipeline.compact_raw_html(self.db, dry_run=True)["preview"], 1)
+        self.assertEqual(before, self.db.articles.find_one())
+        self.assertEqual(pipeline.compact_raw_html(self.db)["compacted"], 1)
+        row = self.db.articles.find_one()
+        self.assertEqual(row["raw_html_encoding"], pipeline.RAW_ENCODING)
+        cleaned = pipeline.unpack_raw_html(row)
+        for item in (b'application/ld+json', b'__NEXT_DATA__', b'class="a"', b'href="/x"', b'<noscript>'):
+            self.assertIn(item, cleaned)
+        for item in (b'<style', b'doSomething', b'x.js'):
+            self.assertNotIn(item, cleaned)
+        for key in ("download", "parse", "cooked", "read_seq"):
+            self.assertEqual(row[key], before[key])
+        self.assertEqual(pipeline.compact_raw_html(self.db)["compacted"], 0)
+        with patch.object(pipeline.trafilatura, "extract", return_value="<p>New</p>"):
+            self.assertEqual(pipeline.reparse(self.db)["succeeded"], 1)
+
+    def test_unknown_and_corrupt_encoding(self):
+        for encoding in ("unknown", pipeline.RAW_ENCODING):
+            with self.assertRaises((ValueError, OSError, EOFError)):
+                pipeline.unpack_raw_html({"raw_html": b"not gzip", "raw_html_encoding": encoding})

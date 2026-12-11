@@ -52,7 +52,7 @@ class QueueTests(unittest.TestCase):
         with patch.object(p, "fetch", return_value=(raw, None, "text/html")):
             self.assertTrue(p.download_one(self.db, self.article, p.SitePolicy(), Mock()))
         row = self.db.articles.find_one()
-        self.assertEqual(row["raw_html"], raw)
+        self.assertEqual(p.unpack_raw_html(row), raw)
         self.assertEqual(row["download"]["status"], "succeeded")
         self.assertIn("Hello world", row["cooked"])
         p.index_entries(self.source, self.db)
@@ -61,7 +61,7 @@ class QueueTests(unittest.TestCase):
         p.index_entries(other, self.db)
         row = self.db.articles.find_one()
         self.assertEqual(set(row["sources"]), {"Example", "Other"})
-        self.assertEqual(row["raw_html"], raw)
+        self.assertEqual(p.unpack_raw_html(row), raw)
         before = list(self.db.articles.find()), list(self.db.sites.find()), self.db.articles.index_information()
         p.index_entries(self.source, self.db, dry_run=True)
         p.download(self.db, dry_run=True)
@@ -76,7 +76,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(row["parse"]["status"], "failed")
         self.assertNotIn("cooked", row)
         self.assertNotIn("markdown", row)
-        self.assertEqual(row["raw_html"], raw)
+        self.assertEqual(p.unpack_raw_html(row), raw)
 
     def test_retry_after(self):
         with patch.object(p, "fetch", side_effect=p.FetchFailure("HTTP 429", delay=600)):
