@@ -14,10 +14,13 @@ def main(command, argv=None):
     if command != "index":
         parser.add_argument("--limit", type=int, default=100, help="Maximum download attempts per source (default: 100)")
         parser.add_argument("--site-config")
+        parser.add_argument("--retry-failed", action="store_true", help="Requeue selected Autosport HTTP 403 failures")
     args = parser.parse_args(argv)
     selected = list(dict.fromkeys(args.sources + args.source))
     if command != "index" and args.limit < 1:
         parser.error("--limit must be positive")
+    if command != "index" and args.retry_failed and not selected:
+        parser.error("--retry-failed requires an explicit source")
     try:
         policy = pipeline.SitePolicy(args.site_config) if command != "index" else None
         db = deck.get_database()
@@ -38,6 +41,9 @@ def main(command, argv=None):
                     failed = True
         if command in ("download", "run"):
             active = [source.id for source in configured if not selected or source.name in selected]
+            if args.retry_failed:
+                reset = pipeline.retry_failed(db, active, dry_run=args.dry_run)
+                print(f"{'Would requeue' if args.dry_run else 'Requeued'} Autosport HTTP 403 failures: {reset}")
             count = pipeline.download(db, active, dry_run=args.dry_run, limit=args.limit, policy=policy) if active else 0
             print(f"Download attempts: {count}")
         return int(failed)

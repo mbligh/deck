@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 import sys
 import warnings
+from contextlib import contextmanager
+import browser_fetch
 
 from bs4 import BeautifulSoup, Tag, NavigableString, MarkupResemblesLocatorWarning
 from pymongo import ReturnDocument
@@ -86,6 +88,41 @@ class BloombergDownloader(Downloader):
 
     def accept_url(self, url):
         return not urlsplit(url).path.startswith(("/news/audio/", "/news/videos/"))
+
+
+class BrowserDownloader(Downloader):
+    def fetch(self, url, session, deadline):
+        try:
+            result = session.deck_browser.fetch(url, deadline)
+        except browser_fetch.BrowserFailure as exc:
+            raise FetchFailure(str(exc)) from None
+        if result.get("redirect"):
+            return None, normalize_url(result["redirect"], url), None
+        if result.get("error"):
+            raise FetchFailure(result["error"])
+        if result.get("oversize"):
+            raise FetchFailure("HTML exceeds size limit", permanent=True)
+        status = result["status"]
+        if not 200 <= status < 300:
+            raise FetchFailure(f"HTTP {status}", permanent=400 <= status < 500 and
+                status not in (408, 425, 429), delay=retry_delay(result.get("retry_after")))
+        media = result["media"]
+        if media not in ("text/html", "application/xhtml+xml"):
+            raise FetchFailure("Non-HTML content: " + media, permanent=True)
+        raw = result["html"].encode("utf-8")
+        if len(raw) > MAX_BYTES:
+            raise FetchFailure("HTML exceeds size limit", permanent=True)
+        return raw, None, media
+
+
+@contextmanager
+def download_session():
+    with requests.Session() as session:
+        session.deck_browser = browser_fetch.BrowserWorker()
+        try:
+            yield session
+        finally:
+            session.deck_browser.close()
 
 
 class SlashdotDownloader(Downloader):
@@ -272,6 +309,8 @@ def downloader_for(url):
     host = urlsplit(url).hostname
     if youtube_video_id(url):
         return YouTubeDownloader()
+    if host in ("autosport.com", "www.autosport.com"):
+        return BrowserDownloader()
     if host in BBC_HOSTS:
         return BBCDownloader()
     if host == "slashdot.org" or (host and host.endswith(".slashdot.org")):
@@ -1400,6 +1439,20 @@ def reparse(db, sources=None, *, dry_run=False, limit=None):
     return counts
 
 
+def retry_failed(db, sources, *, dry_run=False):
+    """Reset only terminal HTTP 403 records for the browser-enabled Autosport host."""
+    if not sources:
+        raise ValueError("Retry requires an explicit source")
+    query = {"sources": {"$in": sources}, "download.status": "failed",
+             "download.error": "HTTP 403",
+             "url": {"$regex": r"^https?://(?:www\.)?autosport\.com/"}}
+    if dry_run:
+        return db.articles.count_documents(query)
+    return db.articles.update_many(query, {"$set": {"download.status": "pending",
+        "download.attempts": 0, "download.next_attempt": now(), "download.error": None},
+        "$unset": {"download.token": "", "download.lease_until": ""}}).modified_count
+
+
 def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
     """Attempt at most limit downloads per selected source, oldest first."""
     policy = policy or SitePolicy()
@@ -1437,7 +1490,7 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
         {"$set": {"download.status": "failed", "download.error": "Attempt limit reached"},
          "$unset": {"download.token": "", "download.lease_until": "", "download.next_attempt": ""}})
     parse_pending(db, {"sources": {"$in": sources}} if sources else {})
-    with requests.Session() as session:
+    with download_session() as session:
         # Scan past busy or capped sources; shared articles count once against
         # each selected source they belong to, but are fetched only once.
         while True:

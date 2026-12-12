@@ -457,3 +457,36 @@ The health API is GET /api/source-health. It neither fetches nor retries feeds.
 The dialog provides a confirmed Delete action per subscription using the existing
 source-action API; it preserves historical articles/read state and refreshes the
 health report and sidebar after success.
+
+### Optional headed browser downloader
+
+Autosport (`autosport.com`, `www.autosport.com`) uses the reusable
+`BrowserDownloader` transport instead of requests. Install the optional
+system packages `python3-playwright` (from apt.mbligh.org), `chromium`,
+`xvfb` and `xauth` on the downloader host. No bundled browser download, npm
+installation, desktop session or virtualenv is needed. Other sources do not
+require these packages.
+
+The browser worker starts lazily via `xvfb-run -a`, runs headed system
+Chromium and is reused within a download invocation. Each article/hop has
+an isolated browser context; the rendered HTML is captured after up to ten
+seconds of settling. Main-document HTTP redirects are intercepted and returned
+to the existing queue so destination site leases and redirect limits apply.
+Browser subresource requests are managed by Chromium, not counted as separate
+Deck article hops. The parent enforces the existing 90-second deadline,
+bounds the returned HTML, and tears down the worker process group on timeout
+or invocation exit. HTTP and MIME failures retain the standard queue policy.
+Chromium sandboxing is explicitly enabled; no stealth flags or stored credentials.
+The host must support Chromium sandboxing (including its user namespace or
+setuid sandbox configuration).
+A missing browser runtime appears as a retryable download error.
+
+Previously terminal Autosport HTTP 403 records can be explicitly requeued:
+```sh
+./download --source 'Autosport F1' --retry-failed --dry-run
+./download --source 'Autosport F1' --retry-failed
+```
+The flag requires an explicit source and resets only matching Autosport 403
+failures, leaving successful articles, other errors, other sources, read
+state and article membership intact. The normal per-source download limit
+still applies; subsequent invocations continue processing pending articles.
