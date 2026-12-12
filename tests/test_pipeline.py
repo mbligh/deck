@@ -454,15 +454,17 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(row["download"]["attempts"], 0)
 
     def test_ft_curl_dispatch(self):
-        for host in ("www.ft.com", "amp.ft.com", "a.b.ft.com"):
+        for host in ("www.ft.com", "amp.ft.com", "a.b.ft.com", "www.economist.com", "a.b.economist.com"):
             url = f"https://{host}/content/a"
             adapter = p.downloader_for(url)
-            self.assertIsInstance(adapter, p.FTCurlDownloader)
+            self.assertIsInstance(adapter, p.DefaultCurlDownloader)
             with patch.object(p, "fetch_curl", return_value=(b"html", None, "text/html")) as fetch:
                 self.assertEqual(adapter.fetch(url, Mock(), 123), (b"html", None, "text/html"))
                 fetch.assert_called_once_with(url, 123, user_agent=None)
         for url in ("http://www.ft.com/a", "https://ft.com/a",
-                    "https://notft.com/a", "https://www.ft.com.example.org/a"):
+                    "https://notft.com/a", "https://www.ft.com.example.org/a",
+                    "http://www.economist.com/a", "https://economist.com/a",
+                    "https://www.economist.com.example.org/a"):
             self.assertIs(type(p.downloader_for(url)), p.Downloader)
 
     def test_ft_curl_uses_default_user_agent(self):
@@ -658,6 +660,32 @@ class WrappedImageTests(unittest.TestCase):
         original = str(soup)
         p.normalize_wrapped_images(soup.article)
         self.assertEqual(str(soup), original)
+
+class GenericLeadFigureTests(unittest.TestCase):
+    def test_captioned_lead_restored_without_duplicates(self):
+        prose = "This is a substantial paragraph of article prose about an important event. " * 5
+        lead = '<figure><img alt="Cover" src="https://cdn.example.com/cover.jpg?width=700"><figcaption>Photo caption</figcaption></figure>'
+        raw = f'<main><article>{lead}<header><img src="https://cdn.example.com/avatar.jpg"><h1>Headline</h1></header><div><p>{prose}</p></div></article></main>'
+        extracted = f"<p>{prose}</p>"
+        with patch.object(p.trafilatura, "extract", return_value=extracted):
+            result = p.parse_html(raw)
+        self.assertIn('cover.jpg?width=700', result["cooked"])
+        self.assertIn('<figcaption>Photo caption</figcaption>', result["cooked"])
+        self.assertIn('cover.jpg?width=700', result["markdown"])
+        self.assertNotIn('avatar.jpg', result["cooked"])
+        with patch.object(p.trafilatura, "extract", return_value=extracted + '<img src="https://cdn.example.com/cover.jpg?width=400">'):
+            result = p.parse_html(raw)
+        self.assertEqual(result["cooked"].count("cover.jpg"), 1)
+
+    def test_ambiguous_or_late_figures_not_promoted(self):
+        prose = "This is a substantial paragraph of article prose about an important event. " * 5
+        lead = '<figure><img src="https://cdn.example.com/cover.jpg"><figcaption>Caption</figcaption></figure>'
+        for content in (lead + lead + f'<p>{prose}</p>', f'<p>{prose}</p>' + lead,
+                        lead.replace('</figure>', '<img src="https://cdn.example.com/other.jpg"></figure>') + f'<p>{prose}</p>'):
+            with patch.object(p.trafilatura, "extract", return_value=f"<p>{prose}</p>"):
+                result = p.parse_html(f"<main><article>{content}</article></main>")
+            self.assertNotIn("cover.jpg", result["cooked"])
+
 
 class LeadFigureTests(unittest.TestCase):
     def test_guardian_lead_photo_and_caption(self):
