@@ -48,10 +48,11 @@ function setup() {
         };
         handlers.selected = () => selectedSource;
     `, context);
-    const feed = (name, folder, {hidden = false, pages = [], aggregate = false, failure = false} = {}) => {
+    const feed = (name, folder, {hidden = false, pages = [], aggregate = false, failure = false, count = hidden ? 0 : 1} = {}) => {
         const b = {sourceNames:[name], hidden, pages, failure,
             classList:{add(){}, remove(){}}, scrollIntoView(){},
-            hasAttribute: () => !aggregate, closest: () => folder};
+            hasAttribute: () => !aggregate, closest: () => folder,
+            querySelector: () => ({textContent: count})};
         if (!aggregate) feeds.push(b);
         return b;
     };
@@ -70,7 +71,7 @@ test("end of feed skips hidden and stale empty feeds, opens next folder and mark
     const {context, handlers, feed, folder, item, key} = setup();
     const news = folder(), tech = folder();
     const a = feed("A", news, {hidden:true});
-    feed("B", news, {hidden:true});
+    feed("B", news, {hidden:false, count:0}); // Became empty during the current reading session.
     feed("C", news);
     const d = feed("D", tech, {pages:[item()]});
     handlers.current(a, item());

@@ -28,23 +28,20 @@ let loadingList = false, crossingFeed = false;
 let readWrites = Promise.resolve();
 let viewRead = false;
 
-// The selected article remains visible even after it is marked read.
-// Pagination counts only rows matching the server's filter, not pinned rows.
+// Keep every loaded article visible until the list is reloaded.
+// Pagination still counts only rows matching the server's filter.
 function selectItem(item) {
     const previous = selectedItem;
     selectedItem = item;
     if (previous && previous !== item) {
         previous.classList.remove("selected");
-        previous.hidden = !viewRead && previous.classList.contains("read");
     }
-    item.hidden = false;
     item.classList.add("selected");
 }
 function updateItemRead(item, read) {
     const wasRead = item.classList.contains("read");
     if (!viewRead && wasRead !== read) offset = Math.max(0, offset + (read ? -1 : 1));
     item.classList.toggle("read", read);
-    item.hidden = !viewRead && read && item !== selectedItem;
 }
 function updateVisibility() {
     for (const b of sources.querySelectorAll(".source[data-feed]")) b.hidden = !viewRead && Number(b.querySelector(".count").textContent) === 0;
@@ -59,7 +56,6 @@ function applyCounts(data) {
         if (!b.sourceNames.length) count.textContent = data.total;
         else if (b.hasAttribute("data-feed")) count.textContent = counts.get(b.sourceNames[0]) ?? 0;
     }
-    updateVisibility();
 }
 function writeRead(body) {
     const job = readWrites.then(async () => {
@@ -70,6 +66,17 @@ function writeRead(body) {
     });
     readWrites = job.catch(err => window.alert(err.message));
     return job;
+}
+async function markSourcesRead(names) {
+    await writeRead({action: "all", sources: names});
+    let refreshDetail = false;
+    for (const item of articles.querySelectorAll(".item")) {
+        if (names.length && !item.articleSources.some(name => names.includes(name))) continue;
+        if (item === selectedItem && !item.classList.contains("read")) refreshDetail = true;
+        updateItemRead(item, true);
+    }
+    // Refresh the read toggle without rebuilding or filtering the list.
+    if (refreshDetail) await loadDetail(selectedItem.articleId, false);
 }
 
 let sections = [], sourceMenu;
@@ -93,7 +100,7 @@ function showSourceMenu(e, name, currentSection, folderNames = null) {
     const mark = element("button", "Mark all read");
     mark.onclick = async () => {
         if (!window.confirm("Mark all articles in " + name + " as read?")) return;
-        try { await writeRead({action: "all", sources: folderNames || [name]}); await loadList(); } catch (_) {}
+        try { await markSourcesRead(folderNames || [name]); } catch (_) {}
     };
     menu.append(mark);
     if (!folderNames) {
@@ -259,7 +266,7 @@ function addSourceControl() {
     markAll.onclick = async () => {
         menu.open = false;
         if (!window.confirm("Mark all currently downloaded articles in this section as read?")) return;
-        try { await writeRead({action: "all", sources: [...filter]}); await loadList(); } catch (_) {}
+        try { await markSourcesRead([...filter]); } catch (_) {}
     };
     const viewLabel = element("label", null, "view-read");
     const viewBox = element("input");
@@ -267,7 +274,6 @@ function addSourceControl() {
     viewBox.checked = viewRead;
     viewBox.onchange = async () => {
         viewRead = viewBox.checked;
-        updateVisibility();
         await readWrites;
         await loadList();
     };
@@ -335,6 +341,7 @@ async function loadList(append = false, markFirst = false) {
     loadingList = true;
     await readWrites;
     if (version !== listVersion) return;
+    if (!append) updateVisibility();
     const query = new URLSearchParams({offset: String(offset), view_read: viewRead ? "1" : "0"});
     for (const name of filter) query.append("source", name);
     try {
@@ -351,6 +358,7 @@ async function loadList(append = false, markFirst = false) {
             b.append(element("span", a.title, "item-title"), element("span", metadata(a), "meta"));
             b.classList.toggle("read", a.read);
             b.articleId = a.id;
+            b.articleSources = a.sources;
             b.onclick = () => {
                 selectItem(b);
                 loadDetail(a.id, true);
@@ -474,7 +482,8 @@ function nextFeed(current) {
     }
     const index = feeds.indexOf(last);
     if (index < 0) return null;
-    return feeds.slice(index + 1).find(b => !b.hidden && !b.closest("details.feed-folder")?.hidden) || null;
+    // Sidebar visibility is deferred, so consult the current unread counts.
+    return feeds.slice(index + 1).find(b => viewRead || Number(b.querySelector(".count").textContent) > 0) || null;
 }
 async function advanceFeed() {
     crossingFeed = true;
@@ -486,11 +495,11 @@ async function advanceFeed() {
         while ((button = nextFeed(selectedSource))) {
             const folder = button.closest("details.feed-folder");
             if (folder) folder.open = true;
-            button.scrollIntoView({block: "nearest", inline: "nearest"});
             const pending = selectSource(button, true);
             version = listVersion;
             const first = await pending;
             if (version !== listVersion || selectedSource !== button) return;
+            button.scrollIntoView({block: "nearest", inline: "nearest"});
             // A stale sidebar count can point at an empty list. Continue past it,
             // but stop on a failed request rather than silently skipping articles.
             if (first !== null) return;
