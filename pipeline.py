@@ -84,6 +84,11 @@ class BBCDownloader(Downloader):
         return path != "/iplayer" and not path.startswith(("/iplayer/", "/sounds/", "/audio/", "/programmes/", "/news/videos/"))
 
 
+class FTCurlDownloader(Downloader):
+    def fetch(self, url, session, deadline):
+        return fetch_curl(url, deadline, user_agent=None)
+
+
 class BloombergDownloader(Downloader):
     def fetch(self, url, session, deadline):
         return fetch_curl(url, deadline)
@@ -383,6 +388,8 @@ def downloader_for(url):
     host = urlsplit(url).hostname
     if youtube_video_id(url):
         return YouTubeDownloader()
+    if host and host.endswith('.ft.com') and urlsplit(url).scheme == 'https':
+        return FTCurlDownloader()
     if host in LWN_HOSTS:
         return LWNDownloader()
     if host in BROWSER_HOSTS:
@@ -620,7 +627,7 @@ def fetch(url, session, deadline):
         return bytes(raw), None, media
 
 
-def fetch_curl(url, deadline):
+def fetch_curl(url, deadline, *, user_agent=HEADERS['User-Agent']):
     """Fetch one HTTP hop using standard curl, without following redirects."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -633,7 +640,7 @@ def fetch_curl(url, deadline):
                 ["curl", "--disable", "--silent", "--show-error",
                  "--proto", "=http,https", "--connect-timeout", "10",
                  "--max-time", str(remaining), "--max-filesize", str(MAX_BYTES),
-                 "--user-agent", HEADERS["User-Agent"],
+                 *(["--user-agent", user_agent] if user_agent is not None else []),
                  "--dump-header", str(headers), "--output", str(body),
                  "--write-out", "%{http_code}", "--", url],
                 capture_output=True, timeout=remaining + 1, check=False)
