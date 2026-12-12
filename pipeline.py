@@ -1470,32 +1470,50 @@ def compact_raw_html(db, sources=None, *, dry_run=False, limit=None):
     return counts
 
 
-def download_one(db, candidate, policy, session):
+def download_one(db, candidate, policy, session, outcomes=None):
     token = uuid4().hex
     url = candidate["url"]
     refreshing = (candidate.get("download", {}).get("status") == "succeeded" and
                   candidate.get("redownload", {}).get("status") in ("pending", "retry", "downloading"))
     claim_article = claim_redownload if refreshing else claim
+    label = 'REDOWNLOAD' if refreshing else 'DOWNLOAD'
+
+    def report(status, detail=''):
+        if outcomes is not None:
+            outcomes[status] = outcomes.get(status, 0) + 1
+        print(f"{label} {status.upper()} {candidate['url']}" + (f": {detail}" if detail else ""), flush=True)
+
+    def started(article):
+        queue = 'redownload' if refreshing else 'download'
+        print(f"{label} START {candidate['url']} (attempt {article[queue]['attempts']})", flush=True)
     if youtube_video_id(url):
         article = claim_article(db, candidate, now(), token)
         if article is None:
             return False
+        started(article)
         if refreshing:
-            return bool(finish_redownload(db, article, token, YouTubeDownloader().fields(article),
-                                          success=True, youtube=True).matched_count)
-        return bool(store_youtube(db, article, {"_id": article["_id"], "download.token": token}).matched_count)
+            result = finish_redownload(db, article, token, YouTubeDownloader().fields(article),
+                                       success=True, youtube=True)
+        else:
+            result = store_youtube(db, article, {"_id": article["_id"], "download.token": token})
+        report("succeeded" if result.matched_count else "changed", "metadata only")
+        return bool(result.matched_count)
     if not downloader_for(url).accept_url(url):
         if refreshing:
             article = claim_article(db, candidate, now(), token)
             if article is not None:
-                finish_redownload(db, article, token, {"redownload.status": "failed",
+                result = finish_redownload(db, article, token, {"redownload.status": "failed",
                                                      "redownload.error": "Non-article media page"})
+                if result.matched_count:
+                    report("skipped", "Non-article media page")
             return False
         # Skip queued media without claiming a site or counting a network attempt.
-        db.articles.update_one({"_id": candidate["_id"], **eligible(now())},
+        result = db.articles.update_one({"_id": candidate["_id"], **eligible(now())},
             {"$set": {"download.status": "failed", "download.error": "Non-article media page",
                       "parse.status": "skipped"},
              "$unset": {"download.token": "", "download.lease_until": "", "download.next_attempt": ""}})
+        if result.matched_count:
+            report("skipped", "Non-article media page")
         return False
     key, delay = policy.resolve(url)
     if not acquire_site(db, key, now(), token):
@@ -1505,6 +1523,7 @@ def download_one(db, candidate, policy, session):
         article = claim_article(db, candidate, now(), token)
         if article is None:
             return False
+        started(article)
         deadline = time.monotonic() + 90
         try:
             for hop in range(6):
@@ -1548,11 +1567,17 @@ def download_one(db, candidate, policy, session):
             fields = {queue + ".status": "failed" if failed else "retry",
                       queue + ".error": str(exc) if isinstance(exc, FetchFailure) else type(exc).__name__,
                       queue + ".next_attempt": now() + timedelta(seconds=max(extra, 300 * 2 ** (attempts - 1)))}
-            if refreshing:
-                finish_redownload(db, article, token, fields)
-                print(f"REDOWNLOAD {'FAILED' if failed else 'RETRY'} {article['url']}: {fields[queue + '.error']}", file=sys.stderr, flush=True)
+            retry_at = fields[queue + ".next_attempt"]
+            result = finish_redownload(db, article, token, fields) if refreshing else finish(db, article, token, fields)
+            if result.matched_count:
+                detail = fields[queue + ".error"]
+                if not failed:
+                    detail += f"; next attempt {retry_at.isoformat()}"
+                if refreshing:
+                    detail += "; previous content retained"
+                report("failed" if failed else "retry", detail)
             else:
-                finish(db, article, token, fields)
+                report("changed", "claim lost before saving result")
         else:
             fields = {"download.status": "succeeded", "download.completed": now(),
                       "download.final_url": url, "download.content_type": media, "download.error": None,
@@ -1560,15 +1585,22 @@ def download_one(db, candidate, policy, session):
             if refreshing:
                 fields.update(derived, **{"parse.completed": now()})
                 result = finish_redownload(db, article, token, fields, success=True)
-                if result.modified_count:
-                    print(f"REDOWNLOAD SUCCEEDED {article['url']}", flush=True)
+                if result.matched_count:
+                    report("succeeded", f"{len(raw):,} bytes fetched; replacement parsed")
+                else:
+                    report("changed", "claim lost before saving result")
             else:
                 # Durably save ordinary new raw bytes first; interrupted parsing is recoverable.
                 fields["parse.status"] = "pending"
                 result = finish(db, article, token, fields)
                 release_site(db, key, token, delay)
-                if result.modified_count:
+                if result.matched_count:
                     parse_pending(db, {"_id": article["_id"]})
+                    parsed = db.articles.find_one({"_id": article["_id"]}, {"parse.status": 1})
+                    parse_status = (parsed or {}).get("parse", {}).get("status", "unknown")
+                    report("succeeded", f"{len(raw):,} bytes fetched; parse {parse_status}")
+                else:
+                    report("changed", "claim lost before saving result")
         return True
     finally:
         release_site(db, key, token, delay)
@@ -1680,6 +1712,7 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
     selected = set(sources or [])
     counts = {}
     count = 0
+    outcomes = {}
 
     def memberships(article):
         names = set(article.get("sources", []))
@@ -1722,7 +1755,7 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
             progress = False
             for candidate in candidates():
                 names = memberships(candidate)
-                if available(names) and download_one(db, candidate, policy, session):
+                if available(names) and download_one(db, candidate, policy, session, outcomes):
                     record(names)
                     count += 1
                     progress = True
@@ -1731,6 +1764,10 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
             # Wait briefly for ordinary site cooldowns; long backoffs are
             # deferred to the next invocation.
             time.sleep(min(policy.default, 3))
+    remaining = sum(1 for article in candidates() if available(memberships(article)))
+    print("Download results: " + ", ".join(f"{status}={outcomes.get(status, 0)}"
+          for status in ("succeeded", "failed", "retry", "skipped", "changed"))
+          + f", eligible but deferred={remaining}", flush=True)
     return count
 
 
