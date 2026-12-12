@@ -920,7 +920,38 @@ def normalize_bbc_figures(article):
     return captions
 
 
-def restore_bbc_captions(cooked, captions):
+def normalize_substack_figures(soup):
+    """Normalize explicit Substack article photos and galleries, not avatars."""
+    bodies = soup.select("article.newsletter-post div.body.markup")
+    if len(bodies) != 1:
+        return {}
+    captions = {}
+    for figure in bodies[0].select('.captioned-image-container figure, figure[data-component-name="ImageGallery"]'):
+        labels = figure.find_all("figcaption")
+        images = figure.find_all("img")
+        gallery = figure.get("data-component-name") == "ImageGallery"
+        if not images or (not gallery and len(images) != 1) or len(labels) > 1:
+            continue
+        if figure.find(["video", "audio", "canvas", "iframe"]) or any(
+                str(t).strip() and not any(parent is node for parent in t.parents for node in labels)
+                for t in figure.find_all(string=True)):
+            continue
+        if any(not img.get("src", "").startswith(("http://", "https://")) for img in images):
+            continue
+        # Keep each image in place; the gallery caption belongs after its last
+        # image. Use publisher CDN URLs, not raw HEIC originals in data-attrs.
+        for img in images:
+            paragraph = soup.new_tag("p")
+            photo = soup.new_tag("img", attrs={"src": img["src"], "alt": img.get("alt", "")})
+            paragraph.append(photo)
+            figure.insert_before(paragraph)
+        if labels and labels[0].get_text(strip=True):
+            captions[images[-1]["src"]] = labels[0].get_text(" ", strip=True)
+        figure.decompose()
+    return captions
+
+
+def restore_photo_captions(cooked, captions):
     """Restore captions only beside photos that survived article extraction."""
     if not captions:
         return cooked
@@ -954,11 +985,11 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     normalize_break_paragraphs(soup)
     normalize_paragraphs(soup)
     candidate = primary_article(soup)
-    captions = {}
+    captions = normalize_substack_figures(soup)
     if candidate is not None:
         normalize_featured_image(candidate)
         if bbc_figures:
-            captions = normalize_bbc_figures(candidate)
+            captions.update(normalize_bbc_figures(candidate))
         if inline_figure_selector:
             normalize_inline_figures(candidate, inline_figure_selector)
         normalize_wrapped_images(candidate)
@@ -981,7 +1012,7 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
         raise ValueError("No article extracted")
     cooked = remove_related_sections(cooked)
     if captions:
-        cooked = restore_bbc_captions(cooked, captions)
+        cooked = restore_photo_captions(cooked, captions)
     if candidate is not None and lead_figure_selector:
         cooked = restore_lead_figure(cooked, candidate, lead_figure_selector)
     return cooked_fields(cooked)

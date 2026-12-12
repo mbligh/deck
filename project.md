@@ -198,6 +198,10 @@ links, images and tables enabled; comments disabled.
   figures (including direct and linked Ghost CMS image cards) into image
   paragraphs in the primary article, without changing multi-image, captioned
   or mixed-content figures.
+- Recognize explicitly marked Substack newsletter bodies (including custom
+  domains), normalize single-photo cards and multi-photo galleries into
+  ordered image paragraphs, and restore captions after extraction. Preserve
+  the CDN image URL rather than an original HEIC embedded in JSON.
 - Conservatively strip recognized trailing recommendation sections (Related
   topics, More from, More on, Read more about, You may also be interested in,
   etc.) only with evidence of link/list/image boilerplate, preserving

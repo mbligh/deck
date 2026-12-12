@@ -729,3 +729,46 @@ class BBCFigureTests(unittest.TestCase):
             original = str(soup)
             self.assertEqual(p.normalize_bbc_figures(soup.article), {})
             self.assertEqual(str(soup), original)
+
+class SubstackFigureTests(unittest.TestCase):
+    def test_captioned_photos_and_gallery_without_main(self):
+        from dashboard.server import sanitize
+        prose = ("The author recounts a journey through country villages, describing "
+                 "the landscape and the food along the way. ") * 4
+        raw = f'''<html><body><article class="typography newsletter-post post">
+          <header><img src="https://substackcdn.com/avatar.jpg"></header>
+          <div class="body markup"><p>First section. {prose}</p>
+          <div class="captioned-image-container"><figure>
+          <a class="image-link image2" href="https://substackcdn.com/full.jpg">
+            <div class="image2-inset"><picture>
+              <source srcset="https://substackcdn.com/large.webp" type="image/webp">
+              <img src="https://substackcdn.com/single.jpg" alt="Photo"></picture>
+              <div><button>Expand</button></div></div></a>
+            <figcaption class="image-caption">Country road</figcaption></figure></div>
+          <p>Second section. {prose}</p>
+          <figure data-component-name="ImageGallery"><div><div>
+            <picture><img src="https://substackcdn.com/first.jpg"></picture>
+            <picture><img src="https://substackcdn.com/second.jpg"></picture>
+          </div></div><figcaption>Village views</figcaption></figure>
+          <p>Final section. {prose}</p></div></article></body></html>'''
+        url = "https://example.substack.com/p/example"
+        result = p.parse_html(raw, base_url=url)
+        for output in (result["cooked"], result["markdown"], sanitize(result["cooked"], url)):
+            self.assertNotIn("avatar.jpg", output)
+            self.assertNotIn("Expand", output)
+            for photo in ("single.jpg", "first.jpg", "second.jpg"):
+                self.assertEqual(output.count(photo), 1)
+            self.assertLess(output.index("First section"), output.index("single.jpg"))
+            self.assertLess(output.index("single.jpg"), output.index("Country road"))
+            self.assertLess(output.index("Country road"), output.index("Second section"))
+            self.assertLess(output.index("first.jpg"), output.index("second.jpg"))
+            self.assertLess(output.index("second.jpg"), output.index("Village views"))
+            self.assertLess(output.index("Village views"), output.index("Final section"))
+
+    def test_substack_does_not_flatten_mixed_content(self):
+        soup = p.BeautifulSoup('<article class="newsletter-post"><div class="body markup">'
+            '<figure data-component-name="ImageGallery"><img src="https://example.org/a.jpg">'
+            '<p>Unidentified prose</p></figure></div></article>', "html.parser")
+        original = str(soup)
+        self.assertEqual(p.normalize_substack_figures(soup), {})
+        self.assertEqual(str(soup), original)
