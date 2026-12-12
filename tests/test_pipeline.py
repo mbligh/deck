@@ -1,4 +1,6 @@
 import unittest
+import io
+from contextlib import redirect_stdout
 from unittest.mock import patch, Mock
 from datetime import timedelta
 import mongomock
@@ -14,6 +16,30 @@ class QueueTests(unittest.TestCase):
         self.source.entries = [deck.Entry(self.source, "1", "Title", link="https://example.com/a")]
         p.index_entries(self.source, self.db)
         self.article = self.db.articles.find_one()
+
+    def test_download_reports_terminal_http_failure(self):
+        output = io.StringIO()
+        with patch.object(p, "fetch", side_effect=p.FetchFailure("HTTP 403", permanent=True)), redirect_stdout(output):
+            self.assertEqual(p.download(self.db), 1)
+        self.assertIn("DOWNLOAD START https://example.com/a (attempt 1)", output.getvalue())
+        self.assertIn("DOWNLOAD FAILED https://example.com/a: HTTP 403", output.getvalue())
+        self.assertIn("succeeded=0, failed=1, retry=0", output.getvalue())
+
+    def test_download_reports_retry(self):
+        output = io.StringIO()
+        with patch.object(p, "fetch", side_effect=p.FetchFailure("HTTP 503")), redirect_stdout(output):
+            self.assertEqual(p.download(self.db), 1)
+        self.assertIn("DOWNLOAD RETRY https://example.com/a: HTTP 503; next attempt", output.getvalue())
+        self.assertIn("succeeded=0, failed=0, retry=1", output.getvalue())
+
+    def test_download_reports_success(self):
+        output = io.StringIO()
+        raw = b"<html><article><p>Hello world</p></article></html>"
+        with patch.object(p, "fetch", return_value=(raw, None, "text/html")), redirect_stdout(output):
+            self.assertEqual(p.download(self.db), 1)
+        self.assertIn("DOWNLOAD SUCCEEDED https://example.com/a:", output.getvalue())
+        self.assertIn("parse succeeded", output.getvalue())
+        self.assertIn("succeeded=1, failed=0, retry=0", output.getvalue())
 
     def test_normalization(self):
         self.assertEqual(p.normalize_url("HTTPS://EXAMPLE.com:443/a?id=1&utm_source=test#x"),
@@ -99,7 +125,7 @@ class QueueTests(unittest.TestCase):
             db.articles.insert_one({"url": f"https://example.com/{i}", "sources": names,
                 "inserted": p.now() + timedelta(seconds=i),
                 "download": {"status": "pending", "attempts": 0, "next_attempt": p.EPOCH}})
-        def attempt(db, candidate, policy, session):
+        def attempt(db, candidate, policy, session, outcomes=None):
             db.articles.update_one({"_id": candidate["_id"]}, {"$set": {"download.status": "succeeded"}})
             return True
         with patch.object(p, "download_one", side_effect=attempt), patch.object(p.time, "sleep"):
@@ -112,7 +138,7 @@ class QueueTests(unittest.TestCase):
         self.db.articles.insert_one({"url": "https://example.com/second", "sources": ["B"],
             "inserted": p.now() + timedelta(seconds=1),
             "download": {"status": "pending", "attempts": 0, "next_attempt": p.EPOCH}})
-        def attempt(db, candidate, policy, session):
+        def attempt(db, candidate, policy, session, outcomes=None):
             db.articles.update_one({"_id": candidate["_id"]}, {"$set": {"download.status": "succeeded"}})
             return True
         with patch.object(p, "download_one", side_effect=attempt) as fetch, patch.object(p.time, "sleep"):
