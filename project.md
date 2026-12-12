@@ -129,6 +129,14 @@ sponsored/affiliate kickers is keyed by rss_filter, not the mutable name.
 
 ## Download queue and extraction
 
+Download runs print a flushed START line for each claimed article (including
+attempt number), then SUCCEEDED (bytes fetched and parse status), FAILED or
+RETRY (error and next retry time), or CHANGED if the claim was lost. Metadata-only
+articles and excluded media are identified explicitly. Replacement outcomes
+identify retained previous content on failure. The final results summary counts
+outcomes for this invocation and eligible work deferred within the source limits;
+it is not a lifetime count. Dry runs remain non-mutating.
+
 ### Queue
 
 - Article download states: pending, downloading, retry, succeeded, failed.
