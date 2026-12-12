@@ -453,6 +453,30 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(row["parse"]["status"], "skipped")
             self.assertEqual(row["download"]["attempts"], 0)
 
+    def test_ft_curl_dispatch(self):
+        for host in ("www.ft.com", "amp.ft.com", "a.b.ft.com"):
+            url = f"https://{host}/content/a"
+            adapter = p.downloader_for(url)
+            self.assertIsInstance(adapter, p.FTCurlDownloader)
+            with patch.object(p, "fetch_curl", return_value=(b"html", None, "text/html")) as fetch:
+                self.assertEqual(adapter.fetch(url, Mock(), 123), (b"html", None, "text/html"))
+                fetch.assert_called_once_with(url, 123, user_agent=None)
+        for url in ("http://www.ft.com/a", "https://ft.com/a",
+                    "https://notft.com/a", "https://www.ft.com.example.org/a"):
+            self.assertIs(type(p.downloader_for(url)), p.Downloader)
+
+    def test_ft_curl_uses_default_user_agent(self):
+        url = "https://www.ft.com/content/a"
+        with patch.object(p.subprocess, "run", return_value=Mock(returncode=7)) as run:
+            with self.assertRaisesRegex(p.FetchFailure, "curl exit 7"):
+                p.downloader_for(url).fetch(url, Mock(), p.time.monotonic() + 10)
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[0], "curl")
+            self.assertNotIn("--user-agent", argv)
+            self.assertIn("--max-filesize", argv)
+            self.assertNotIn("--location", argv)
+            self.assertEqual(argv[-1], url)
+
     def test_bloomberg_curl_dispatch(self):
         with patch.object(p, "fetch_curl", return_value=(b"html", None, "text/html")) as fetch:
             result = p.BloombergDownloader().fetch("https://www.bloomberg.com/news/a", Mock(), 123)
