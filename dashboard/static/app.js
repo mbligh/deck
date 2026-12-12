@@ -59,14 +59,25 @@ function viewCount(row) {
 function viewTotal(data) {
     return viewMode === "bookmarked" ? data.total_bookmarked : viewMode === "all" ? data.total_all : data.total;
 }
+function totalCountTitle(data) {
+    const archived = viewCount(data.archived || {}) || 0;
+    const overlap = viewCount(data.overlap || {}) || 0;
+    const memberships = viewTotal(data) - archived + overlap;
+    const parts = [memberships + " in subscribed feeds"];
+    if (overlap) parts.push("− " + overlap + " duplicate feed memberships");
+    if (archived) parts.push("+ " + archived + " from unsubscribed feeds");
+    return parts.join(" ") + " = " + viewTotal(data) + " unique articles";
+}
 function applyCounts(data) {
     lastCounts = data;
     const counts = new Map(data.groups.flatMap(g => g.sources.map(s => [s.id, viewCount(s)])));
     for (const b of sources.querySelectorAll('.source')) {
         const count = b.querySelector('.count');
         if (!count) continue;
-        if (!b.sourceNames.length) count.textContent = viewTotal(data);
-        else if (b.hasAttribute("data-feed")) count.textContent = counts.get(b.sourceNames[0]) ?? 0;
+        if (!b.sourceNames.length) {
+            count.textContent = viewTotal(data);
+            b.title = totalCountTitle(data);
+        } else if (b.hasAttribute("data-feed")) count.textContent = counts.get(b.sourceNames[0]) ?? 0;
     }
 }
 function writeState(path, body) {
@@ -485,6 +496,7 @@ async function loadSources(selectName = null, reload = false) {
         sourceLabels = new Map(Object.entries(data.source_names).map(([id, name]) => [Number(id), name]));
         lastCounts = data;
         const all = sourceButton("All articles", viewTotal(data), []);
+        all.title = totalCountTitle(data);
         const control = sources.querySelector(".add-source") || addSourceControl();
         const previous = [...filter];
         const previousFolder = selectedSource?.folderId;

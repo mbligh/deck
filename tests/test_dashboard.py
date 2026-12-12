@@ -35,6 +35,28 @@ class DashboardTest(unittest.TestCase):
         self.assertNotIn("raw_html", row)
         self.assertNotIn("cooked", row)
 
+    def test_sidebar_count_breakdown(self):
+        # One article is shared by two active feeds; another belongs only
+        # to a removed subscription. A shared active/retired article is
+        # not archived and contributes only one active membership.
+        retired_id = catalog.insert_source(self.db, "Old feed", ["https://old.test/rss"],
+                                        "News", format="RSS")
+        archived = self.db.articles.insert_one({
+            "sources": [retired_id], "download": {"status": "succeeded"}}).inserted_id
+        mixed = self.db.articles.insert_one({
+            "sources": [1, retired_id], "download": {"status": "succeeded"}}).inserted_id
+        self.data.change_source(retired_id, "delete")
+        self.data.change_bookmark({"id": str(archived), "bookmarked": True})
+        self.data.change_bookmark({"id": str(self.id), "bookmarked": True})
+        self.data.change_read({"id": str(mixed), "read": True})
+        counts = self.data.sources()
+        self.assertEqual(counts["archived"], {"count": 1, "all_count": 1, "bookmark_count": 1})
+        self.assertEqual(counts["overlap"], {"count": 1, "all_count": 1, "bookmark_count": 1})
+        for key, total in (("count", "total"), ("all_count", "total_all"),
+                           ("bookmark_count", "total_bookmarked")):
+            memberships = sum(s[key] for g in counts["groups"] for s in g["sources"])
+            self.assertEqual(counts[total], memberships + counts["archived"][key] - counts["overlap"][key])
+
     def test_background_refresh_read_only_and_independent_of_interactive_lock(self):
         # Allocate only the preexisting article's sequence; the poll must not
         # allocate for a new download or advance any user's read state.

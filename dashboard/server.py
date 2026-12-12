@@ -134,26 +134,39 @@ class DashboardData:
             return self.sources()
 
     def sources(self, *, snapshot=None):
+        configured = deck.configured_sources(self.db)
+        active = {source.id for source in configured}
         with self.read_lock if snapshot is None else nullcontext():
             rows, states, bookmarks = snapshot if snapshot is not None else (
                 *self.read_state.snapshot(), self.bookmarked_ids())
             counts, all_counts, bookmark_counts = {}, {}, {}
+            archived = dict.fromkeys(("count", "all_count", "bookmark_count"), 0)
+            overlap = archived.copy()
             unread = total_bookmarked = 0
             for row in rows:
-                names = set(row.get("sources", []))
+                names = active.intersection(row.get("sources", []))
+                bookmarked = row["_id"] in bookmarks
+                is_unread = not self.read_state.is_read(row, states)
+                # Match the sidebar's active sources; keep unique article totals
+                # separately from historical-only rows and shared memberships.
+                breakdown = archived if not names else overlap
+                extra = 1 if not names else len(names) - 1
+                breakdown["all_count"] += extra
+                if bookmarked:
+                    total_bookmarked += 1
+                    breakdown["bookmark_count"] += extra
+                if is_unread:
+                    unread += 1
+                    breakdown["count"] += extra
                 for name in names:
                     all_counts[name] = all_counts.get(name, 0) + 1
-                if row["_id"] in bookmarks:
-                    total_bookmarked += 1
-                    for name in names:
+                    if bookmarked:
                         bookmark_counts[name] = bookmark_counts.get(name, 0) + 1
-                if not self.read_state.is_read(row, states):
-                    unread += 1
-                    for name in names:
+                    if is_unread:
                         counts[name] = counts.get(name, 0) + 1
         folders = list(self.db.folders.find())
         groups = {r["_id"]: {"id": r["_id"], "name": r["name"], "sources": []} for r in folders}
-        for source in deck.configured_sources(self.db):
+        for source in configured:
             groups[source.folder_id]["sources"].append({"id": source.id, "name": source.name,
                                                         "count": counts.get(source.id, 0),
                                                         "all_count": all_counts.get(source.id, 0),
@@ -162,6 +175,7 @@ class DashboardData:
             DEFAULT_SECTIONS.index(g["name"]) if g["name"] in DEFAULT_SECTIONS else len(DEFAULT_SECTIONS),
             g["name"].casefold()))
         return {"total": unread, "total_all": len(rows), "total_bookmarked": total_bookmarked, "groups": order,
+                "archived": archived, "overlap": overlap,
                 "sections": [g["name"] for g in order],
                 "source_names": catalog.source_names(self.db)}
 

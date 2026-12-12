@@ -248,7 +248,13 @@ JSON POSTs, with bounded request size.
 - Only download.status=succeeded articles are visible, even if parsing failed.
   Lists are newest publication first with insertion time and ID tie-breakers;
   500 items per page, then Load More. All articles and each folder/source
-  have selectable lists. Sidebar counts represent the active view (unread, bookmarked or all).
+  have selectable lists. Sidebar counts represent the active view (unread,
+  bookmarked or all). All articles counts unique documents, including
+  historical articles with no active subscription; each active source counts
+  its own memberships, so shared articles may appear in more than one source.
+  The All articles tooltip reconciles source counts with the unique total
+  using the archived-only count and duplicate active memberships for the
+  current view. No read state or saved articles are changed by this accounting.
 - While the dashboard is open, a 60-second asynchronous refresh checks Atlas
   for newly available articles and updated counts. It reveals newly nonempty
   sources/folders and merges the current view's loaded article prefix in

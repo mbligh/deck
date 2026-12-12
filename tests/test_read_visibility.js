@@ -333,3 +333,18 @@ test("refresh re-bases pagination and avoids duplicates when new rows displace o
     assert.equal(vm.runInContext("offset",context),4);
     assert.equal(rows()[2].inPrefix,true);
 });
+
+test("All articles explains unsubscribed articles and shared memberships in each view", () => {
+    const {context} = setup();
+    context.breakdown = {total:586, total_all:2000, total_bookmarked:7,
+        archived:{count:246, all_count:250, bookmark_count:2},
+        overlap:{count:7, all_count:10, bookmark_count:1}};
+    assert.equal(vm.runInContext("totalCountTitle(breakdown)", context),
+        "347 in subscribed feeds − 7 duplicate feed memberships + 246 from unsubscribed feeds = 586 unique articles");
+    vm.runInContext('viewMode = "all"', context);
+    assert.equal(vm.runInContext("totalCountTitle(breakdown)", context),
+        "1760 in subscribed feeds − 10 duplicate feed memberships + 250 from unsubscribed feeds = 2000 unique articles");
+    vm.runInContext('viewMode = "bookmarked"', context);
+    assert.equal(vm.runInContext("totalCountTitle(breakdown)", context),
+        "6 in subscribed feeds − 1 duplicate feed memberships + 2 from unsubscribed feeds = 7 unique articles");
+});
