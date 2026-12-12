@@ -28,6 +28,7 @@ LEASE = timedelta(minutes=5)
 MAX_ATTEMPTS = 5
 MAX_BYTES = 4 * 1024 * 1024
 TRACKERS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
+LWN_HOSTS = {"lwn.net", "www.lwn.net"}
 BROWSER_HOSTS = {"autosport.com", "www.autosport.com", "nytimes.com", "www.nytimes.com"}
 BBC_HOSTS = {"bbc.com", "www.bbc.com", "bbc.co.uk", "www.bbc.co.uk"}
 BBC_TRACKERS = {"at_medium", "at_campaign", "ocid"}
@@ -91,6 +92,77 @@ class BloombergDownloader(Downloader):
         return not urlsplit(url).path.startswith(("/news/audio/", "/news/videos/"))
 
 
+class LWNDownloader(Downloader):
+    """Use a separate HTTPS session for subscriber content, never persist cookies."""
+    def fetch(self, url, session, deadline):
+        parts = urlsplit(url)
+        if parts.scheme != "https" or parts.hostname != "lwn.net" or parts.port not in (None, 443):
+            # Canonicalize before any authenticated request. The queue handles
+            # the redirect and site lease as usual.
+            return None, urlunsplit(("https", "lwn.net", parts.path, parts.query, "")), None
+        auth = session.deck_lwn
+        try:
+            return self.fetch_article(url, auth.session, deadline)
+        except FetchFailure as exc:
+            if str(exc) not in ("HTTP 401", "HTTP 403", "LWN login required"):
+                raise
+            auth.login(deadline)
+            return self.fetch_article(url, auth.session, deadline)
+
+    def fetch_article(self, url, session, deadline):
+        raw, redirect, media = fetch(url, session, deadline)
+        if redirect and urlsplit(redirect).hostname in LWN_HOSTS and urlsplit(redirect).path.startswith("/Login/"):
+            raise FetchFailure("LWN login required")
+        return raw, redirect, media
+
+
+class LWNAuth:
+    def __init__(self, session):
+        self.session = session
+        self.attempts = 0
+        self.error = None
+
+    def login(self, deadline):
+        if self.error:
+            raise FetchFailure(self.error)
+        # One initial login and at most one renewal per invocation. Avoid
+        # hammering the login endpoint for inaccessible subscriber articles.
+        if self.attempts >= 2:
+            raise FetchFailure("LWN authentication did not grant access")
+        self.attempts += 1
+        try:
+            password = (Path.home() / ".auth" / "lwn").read_text(encoding="utf-8").rstrip("\r\n")
+        except (OSError, UnicodeError):
+            self.error = "LWN password file unavailable"
+            raise FetchFailure(self.error) from None
+        if not password:
+            self.error = "LWN password file is empty"
+            raise FetchFailure(self.error)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise FetchFailure("Download deadline exceeded")
+        # Do not follow the login POST redirect: in particular a 307/308
+        # must never resend credentials to a different origin.
+        self.session.cookies.clear()
+        try:
+            with self.session.post("https://lwn.net/Login/", data={
+                "uname": "mbligh", "pword": password, "target": "/", "submit": "Log in"},
+                headers=HEADERS, timeout=(min(10, remaining), min(15, remaining)),
+                allow_redirects=False, stream=True) as response:
+                if response.status_code not in (200, 302, 303):
+                    self.error = f"LWN login HTTP {response.status_code}"
+                    raise FetchFailure(self.error, delay=retry_delay(response.headers.get("Retry-After")))
+                # LWN uses an LWNSession cookie. A successful POST alone is
+                # insufficient; never store a login response as article HTML.
+                if not any(c.name.startswith("LWNSession") and c.value and
+                           c.domain.lstrip(".") == "lwn.net" for c in self.session.cookies):
+                    self.error = "LWN login failed (no session cookie)"
+                    raise FetchFailure(self.error)
+        except requests.RequestException:
+            self.error = "LWN login request failed"
+            raise FetchFailure(self.error) from None
+
+
 class BrowserDownloader(Downloader):
     def fetch(self, url, session, deadline):
         try:
@@ -118,7 +190,8 @@ class BrowserDownloader(Downloader):
 
 @contextmanager
 def download_session():
-    with requests.Session() as session:
+    with requests.Session() as session, requests.Session() as lwn_session:
+        session.deck_lwn = LWNAuth(lwn_session)
         session.deck_browser = browser_fetch.BrowserWorker()
         try:
             yield session
@@ -310,6 +383,8 @@ def downloader_for(url):
     host = urlsplit(url).hostname
     if youtube_video_id(url):
         return YouTubeDownloader()
+    if host in LWN_HOSTS:
+        return LWNDownloader()
     if host in BROWSER_HOSTS:
         return BrowserDownloader()
     if host in BBC_HOSTS:
@@ -1441,12 +1516,12 @@ def reparse(db, sources=None, *, dry_run=False, limit=None):
 
 
 def retry_failed(db, sources, *, dry_run=False):
-    """Reset only terminal HTTP 403 records for browser-enabled hosts."""
+    """Reset only terminal HTTP 403 records for browser-enabled and authenticated hosts."""
     if not sources:
         raise ValueError("Retry requires an explicit source")
     query = {"sources": {"$in": sources}, "download.status": "failed",
              "download.error": "HTTP 403",
-             "url": {"$regex": r"^https?://(?:" + "|".join(map(re.escape, sorted(BROWSER_HOSTS))) + r")(?::[0-9]+)?/"}}
+             "url": {"$regex": r"^https?://(?:" + "|".join(map(re.escape, sorted(BROWSER_HOSTS | LWN_HOSTS))) + r")(?::[0-9]+)?/"}}
     if dry_run:
         return db.articles.count_documents(query)
     return db.articles.update_many(query, {"$set": {"download.status": "pending",

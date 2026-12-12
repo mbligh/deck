@@ -482,13 +482,30 @@ The host must support Chromium sandboxing (including its user namespace or
 setuid sandbox configuration).
 A missing browser runtime appears as a retryable download error.
 
-Previously terminal browser-enabled HTTP 403 records can be explicitly requeued:
+Previously terminal browser-enabled or LWN HTTP 403 records can be explicitly requeued:
 ```sh
 ./download --source 'Autosport F1' --retry-failed --dry-run
 ./download --source 'Autosport F1' --retry-failed
 ./download --source Wirecutter --retry-failed
 ```
-The flag requires an explicit source and resets only matching browser-enabled 403
+The flag requires an explicit source and resets only matching browser-enabled or LWN 403
 failures, leaving successful articles, other errors, other sources, read
 state and article membership intact. The normal per-source download limit
 still applies; subsequent invocations continue processing pending articles.
+
+### LWN subscription authentication
+
+LWN article requests are handled by an isolated requests session, not Chromium.
+Public articles work without credentials. On HTTP 401/403 or a login redirect,
+Deck posts the LWN form at https://lwn.net/Login/ with the configured username
+`mbligh` and the password read from `~/.auth/lwn` (only trailing CR/LF removed).
+Keep the file private (chmod 600). The login request never follows redirects or
+stores its response as article content. The LWNSession cookie stays in memory
+and is reused for the invocation, with at most one additional login attempt.
+Only canonical HTTPS lwn.net receives authenticated requests. No password or
+cookie is stored in Git or Atlas. Login failures are reported with bounded
+diagnostics, and ordinary queue backoff applies.
+
+Requeue previously failed LWN 403 downloads with
+`./download --source LWN --retry-failed`. The flag remains source-scoped and
+does not reset successful articles.
