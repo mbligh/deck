@@ -1,6 +1,31 @@
 #!/usr/bin/python3
+import argparse
+import json
 import deck
+import health
 
-for source in deck.configured_sources(deck.get_database()):
-    print("%-20s %-40s %s" % (type(source).__name__[6:], source.name, source.urls))
-
+parser = argparse.ArgumentParser(description="Show Deck subscriptions and source health")
+parser.add_argument("--health", action="store_true")
+parser.add_argument("--json", action="store_true", help="JSON health report")
+args = parser.parse_args()
+db = deck.get_database()
+if args.health or args.json:
+    deck.catalog.require_ready(db)
+    rows = health.report(db)
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        print(f"{'SOURCE':40} {'INDEXED':>7} {'AVAIL':>5} {'QUEUE':>5} {'RETRY':>5} {'FAIL':>5}  DIAGNOSIS / ERRORS")
+        for row in rows:
+            c = row["counts"]
+            print(f"{row['name']:40} {row['total']:7} {c.get('succeeded',0):5} {c.get('pending',0)+c.get('downloading',0):5} {c.get('retry',0):5} {c.get('failed',0):5}  {row['diagnosis']}")
+            print("  Index:", row["index"]["status"], "attempt:", row["index"]["last_attempt"] or "unknown", "success:", row["index"]["last_success"] or "unknown", row["index"]["error"] or "")
+            for f in row["feeds"]:
+                print("  Feed:", f["url"], f["status"], "HTTP", f["http_status"], "received", f["received"], "accepted", f["accepted"], "attempt", f["last_attempt"], "success", f["last_success"], f["error"] or "")
+            for error in row["errors"]:
+                print("  Download:", error["status"], error["count"], error["error"])
+            if c.get("parse_failed"):
+                print("  Parse failed:", c["parse_failed"])
+else:
+    for source in deck.configured_sources(db):
+        print("%-20s %-40s %s" % (type(source).__name__[6:], source.name, source.urls))

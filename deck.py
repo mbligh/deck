@@ -4,6 +4,7 @@ from pathlib import Path
 from functools import lru_cache
 import bs4
 import catalog
+import health
 BeautifulSoup = bs4.BeautifulSoup
 from dateutil import parser
 from dateutil.tz import UTC
@@ -251,20 +252,30 @@ class SourceRSS(Source):
     def update(self, *, dry_run=False, db=None):
         self.entries = []
         failures = []
+        telemetry = db if not dry_run and type(self.id) is int else None
         for url in self.urls:
+            token = health.begin(telemetry, self, url)
+            status = None
             print("SourceRSS", self.name, "UPDATE", url)
             try:
                 rss = feedparser.parse(url)
-                status = rss.get("status", 200)
-                if status >= 400:
-                    raise RuntimeError(f"HTTP {status}")
+                status = rss.get("status")
+                if status is not None and status >= 400:
+                    raise health.FeedError(f"HTTP {status}")
                 if rss.get("bozo") and not rss.entries:
-                    raise RuntimeError(f"Feed parse failed: {rss.get('bozo_exception', 'unknown error')}")
+                    reason = rss.get("bozo_exception")
+                    raise health.FeedError("Feed parse failed: " + health.error_label(reason))
+                if not rss.get("version") and not rss.entries:
+                    raise health.FeedError("Response is not an RSS/Atom feed")
             except Exception as exc:
-                message = f"{url}: {type(exc).__name__}: {exc}"
+                reason = health.error_label(exc)
+                health.finish(telemetry, self, token, "failed", url, error=reason[:200],
+                              http_status=status, received=None, accepted=None)
+                message = f"{url}: {reason}"
                 failures.append(message)
                 print(f"FEED FAILED {self.name}: {message}", flush=True)
                 continue
+            before = len(self.entries)
             for r in rss.entries:
                 if self.rss_filter(r):
                     continue
@@ -273,9 +284,11 @@ class SourceRSS(Source):
                     self.entries.insert(0, EntryRSS(self, r))
                 except (ValueError, AttributeError, TypeError):
                     print("Skipping malformed feed entry")
+            health.finish(telemetry, self, token, "succeeded", url, http_status=status,
+                          received=len(rss.entries), accepted=len(self.entries) - before)
         count = Source.update(self, dry_run=dry_run, db=db)
         if failures:
-            raise RuntimeError(f"{len(failures)} of {len(self.urls)} feeds failed; indexed {count} entries from remaining feeds")
+            raise health.FeedError(f"{len(failures)} of {len(self.urls)} feeds failed; indexed {count} entries from remaining feeds")
         return count
 
 

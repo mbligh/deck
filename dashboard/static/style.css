@@ -73,3 +73,19 @@ a { color: #86b9eb; }
 .feed-result span { display: block; }
 .feed-cancel { margin-top: 8px; padding: 6px 10px; }
 
+
+
+.source-health { width: min(96vw, 1500px); max-height: 92vh; background: #202328; color: inherit; border: 1px solid var(--edge); padding: 12px; }
+.source-health h2 { margin: 0 0 8px; }
+.source-health::backdrop { background: #0009; }
+.health-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 12px; }
+.health-controls input:not([type=checkbox]) { flex: 1; min-width: 150px; }
+.health-controls button { border: 1px solid var(--edge); padding: 5px 12px; }
+.health-body { overflow: auto; max-height: 75vh; }
+.health-body table { width: 100%; border-collapse: collapse; }
+.health-body th { position: sticky; top: 0; background: #30363e; text-align: left; white-space: nowrap; }
+.health-body td, .health-body th { padding: 5px 7px; border-bottom: 1px solid var(--edge); vertical-align: top; }
+.health-body td { overflow-wrap: anywhere; }
+.health-body td:nth-child(9) { min-width: 220px; }
+.health-body td:nth-child(10) { min-width: 140px; }
+

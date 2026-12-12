@@ -416,3 +416,24 @@ Keep this document synchronized with substantive architectural, schema and
 operational changes; prefer updating the relevant section over appending
 contradictory historical implementation notes.
 
+
+
+### Source health
+
+`./show --health` (or `./show --json`) and the dashboard hamburger menu's
+Source Health dialog share a read-only report over every active subscription,
+regardless of unread counts. The sortable, searchable table distinguishes
+stored article counts by download status, parse failures, and download errors
+with counts, including HTTP 401/403, SSL and excluded media. Shared articles
+count once for each source membership. The report projects metadata only.
+
+`index_health` stores one bounded latest attempt per numeric source ID and
+per RSS endpoint (SHA-256 of URL), including status, last attempt/completion,
+last successful completion, HTTP status, received and accepted entry counts,
+and short error labels. The source-level status includes database indexing
+failures; individual RSS fetch outcomes remain visible for partial failures.
+Scheduled CLI indexing and dashboard background imports record these outcomes;
+dry runs never write telemetry. Older sources are unknown until indexed again.
+An empty feed requires a successful index and all feeds successfully returning
+zero entries; no stored articles alone does not establish that a feed is empty.
+The health API is GET /api/source-health. It neither fetches nor retries feeds.

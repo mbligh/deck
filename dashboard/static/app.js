@@ -287,12 +287,105 @@ function addSourceControl() {
         await loadList();
     };
     viewLabel.append(viewBox, document.createTextNode("View Read"));
-    options.append(viewLabel, importButton, exportLink, markAll);
+    const healthButton = element("button", "Source Health…");
+    healthButton.onclick = () => { menu.open = false; showSourceHealth(); };
+    options.append(viewLabel, importButton, exportLink, markAll, healthButton);
     menu.append(toggle, options);
     toolbar.append(button, menu, input);
     box.append(toolbar);
     document.addEventListener("click", e => { if (!menu.contains(e.target)) menu.open = false; });
     return box;
+}
+async function showSourceHealth() {
+    const dialog = element("dialog", null, "source-health");
+    const heading = element("h2", "Source health");
+    const close = element("button", "Close");
+    close.onclick = () => dialog.close();
+    const controls = element("div", null, "health-controls");
+    const filter = element("input");
+    filter.placeholder = "Filter sources or errors";
+    filter.setAttribute("aria-label", "Filter source health");
+    const problems = element("input");
+    problems.type = "checkbox";
+    problems.checked = true;
+    const label = element("label", " Problems only");
+    label.prepend(problems);
+    const refresh = element("button", "Refresh");
+    controls.append(filter, label, refresh, close);
+    const body = element("div", "Loading…", "health-body");
+    dialog.append(heading, controls, body);
+    dialog.addEventListener("close", () => dialog.remove(), {once: true});
+    document.body.append(dialog);
+    dialog.showModal();
+    let rows = [], sorted = "name", direction = 1;
+    const columns = [
+        ["name", "Source"], ["diagnosis", "Diagnosis"], ["total", "Indexed"],
+        ["succeeded", "Available"], ["queue", "Queued"], ["retry", "Retry"],
+        ["failed", "Failed"], ["parse_failed", "Parse failed"], ["index", "Indexer / feeds"],
+        ["errors", "Download errors"]
+    ];
+    const value = (r, k) => k === "queue" ? (r.counts.pending || 0) + (r.counts.downloading || 0) :
+        k === "index" ? r.index.status : k === "errors" ? r.errors.map(e => e.error).join(", ") :
+        ["succeeded", "retry", "failed", "parse_failed"].includes(k) ? r.counts[k] || 0 : r[k];
+    function render() {
+        const table = element("table");
+        const head = element("thead"), header = element("tr");
+        for (const [key, title] of columns) {
+            const th = element("th");
+            const button = element("button", title + (sorted === key ? (direction === 1 ? " ↑" : " ↓") : ""));
+            button.onclick = () => { direction = sorted === key ? -direction : 1; sorted = key; render(); };
+            th.append(button); header.append(th);
+        }
+        head.append(header); table.append(head);
+        const tbody = element("tbody");
+        const q = filter.value.toLowerCase();
+        const visible = rows.filter(r => (!problems.checked || r.diagnosis !== "Available" || r.index.status !== "succeeded")
+            && JSON.stringify(r).toLowerCase().includes(q));
+        visible.sort((a, b) => {
+            const x = value(a, sorted), y = value(b, sorted);
+            return direction * (typeof x === "number" ? x-y : String(x).localeCompare(String(y)));
+        });
+        for (const r of visible) {
+            const tr = element("tr");
+            for (const [key] of columns) {
+                const td = element("td");
+                if (key === "index") {
+                    td.append(element("div", r.index.status + (r.index.error ? ": " + r.index.error : "")));
+                    td.append(element("div", "Attempt: " + (dateLabel(r.index.last_attempt) || "unknown"), "meta"));
+                    td.append(element("div", "Success: " + (dateLabel(r.index.last_success) || "unknown"), "meta"));
+                    for (const feed of r.feeds) {
+                        const detail = element("details");
+                        detail.append(element("summary", feed.status + (feed.http_status ? " · HTTP " + feed.http_status : "") +
+                            (feed.received != null ? " · " + feed.received + " received / " + feed.accepted + " accepted" : "") +
+                            (feed.error ? " · " + feed.error : "")));
+                        detail.append(element("div", feed.url, "meta"),
+                            element("div", "Attempt: " + (dateLabel(feed.last_attempt) || "unknown"), "meta"),
+                            element("div", "Success: " + (dateLabel(feed.last_success) || "unknown"), "meta"));
+                        td.append(detail);
+                    }
+                } else if (key === "errors") {
+                    for (const e of r.errors) td.append(element("div", e.count + " × " + e.error + " (" + e.status + ")"));
+                    if (r.last_download_attempt) td.append(element("div", "Last attempt: " + dateLabel(r.last_download_attempt), "meta"));
+                } else {
+                    td.textContent = value(r, key);
+                    if (key === "name") td.append(element("div", r.folder, "meta"));
+                }
+                tr.append(td);
+            }
+            tbody.append(tr);
+        }
+        table.append(tbody);
+        body.replaceChildren(element("div", visible.length + " / " + rows.length + " sources", "meta"), table);
+    }
+    async function load() {
+        refresh.disabled = true;
+        try { rows = await api("/api/source-health"); render(); }
+        catch (err) { body.textContent = err.message; }
+        finally { refresh.disabled = false; }
+    }
+    filter.oninput = problems.onchange = render;
+    refresh.onclick = load;
+    await load();
 }
 async function loadSources(selectName = null, reload = false) {
     try {
@@ -524,7 +617,7 @@ async function advanceFeed() {
 document.addEventListener("keydown", async e => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
-        e.target.closest("input, textarea, select, [contenteditable=true]")) return;
+        e.target.closest("dialog, input, textarea, select, [contenteditable=true]")) return;
     e.preventDefault();
     if (loadingList || crossingFeed) return;
     const items = Array.from(articles.querySelectorAll(".item"));

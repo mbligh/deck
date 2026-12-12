@@ -3,6 +3,7 @@ import argparse
 import sys
 import deck
 import pipeline
+import health
 
 
 def main(command, argv=None):
@@ -31,7 +32,7 @@ def main(command, argv=None):
                 if selected and source.name not in selected:
                     continue
                 try:
-                    source.update(dry_run=args.dry_run, db=db)
+                    health.index_source(source, db, dry_run=args.dry_run)
                 except Exception as exc:
                     print(f"INDEX FAILED {source.name}: {type(exc).__name__}: {exc}" if isinstance(exc, RuntimeError) else f"INDEX FAILED {source.name}: {type(exc).__name__}", file=sys.stderr)
                     failed = True

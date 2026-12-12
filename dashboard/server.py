@@ -17,6 +17,7 @@ from pymongo.errors import PyMongoError, DuplicateKeyError
 import deck
 import catalog
 import pipeline
+import health
 from dashboard.read_state import ReadState
 from dashboard.discovery import discover
 
@@ -265,7 +266,7 @@ class DashboardData:
             self.jobs[identifier] = {"status": "indexing"}
         def work():
             try:
-                indexed = source.update(db=self.db)
+                indexed = health.index_source(source, self.db)
                 with self.job_lock:
                     self.jobs[identifier] = {"status": "downloading", "indexed": indexed}
                 attempts = pipeline.download(self.db, [identifier], limit=100)
@@ -404,6 +405,8 @@ def make_handler(data):
                     return self.respond(200, (STATIC / filename).read_bytes(), mime)
                 if url.path == "/api/opml":
                     return self.respond(200, data.export_opml(), "text/x-opml", filename="deck.opml")
+                if url.path == "/api/source-health":
+                    return self.json(200, health.report(data.db))
                 if url.path == "/api/sources":
                     return self.json(200, data.sources())
                 if url.path == "/api/source-job":
