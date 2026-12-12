@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const path = require("node:path");
 
 function setup() {
-    const menus = [], requests = [], prompts = [], alerts = [], reloads = [];
+    const menus = [], requests = [], prompts = [], alerts = [], reloads = [], marks = [], confirms = [];
     let answer = "Renamed";
     const document = {
         querySelector: () => ({}),
@@ -23,23 +23,24 @@ function setup() {
         document, innerWidth: 1000, innerHeight: 800,
         window: {
             prompt(question, value) { prompts.push([question, value]); return answer; },
-            alert(message) { alerts.push(message); }
+            alert(message) { alerts.push(message); },
+            confirm(question) { confirms.push(question); return false; }
         },
         fetch: async (url, opts) => {
             requests.push([url, JSON.parse(opts.body)]);
             return {ok: true, json: async () => ({})};
         },
-        reloads
+        reloads, marks
     });
     const js = fs.readFileSync(path.join(__dirname, "../dashboard/static/app.js"), "utf8");
     vm.runInContext(js.replace(/\bloadSources\(\);\s*$/, ""), context);
-    vm.runInContext('loadSources = async (...args) => reloads.push(args); sourceLabels.set(1, "BBC News");', context);
-    function open(folder) {
+    vm.runInContext('loadSources = async (...args) => reloads.push(args); sourceLabels.set(1, "BBC News"); markSourcesRead = async names => marks.push(Array.from(names));', context);
+    function open(folder, action = "Rename…") {
         vm.runInContext('showSourceMenu({preventDefault(){}, clientX: 20, clientY: 20}, ' +
             (folder ? '3, null, [1, 2], "News"' : '1, "News"') + ')', context);
-        return menus.at(-1).children.find(el => el.textContent === "Rename…");
+        return menus.at(-1).children.find(el => el.textContent === action);
     }
-    return {context, open, requests, prompts, alerts, reloads, answer: value => answer = value};
+    return {context, open, requests, prompts, alerts, reloads, marks, confirms, answer: value => answer = value};
 }
 
 test("source rename posts stable ID, prompts with display name, and reloads", async () => {
@@ -60,4 +61,16 @@ test("folder rename posts folder action; cancelling changes nothing", async () =
     ui.answer(null);
     await ui.open(true).onclick();
     assert.equal(ui.requests.length, 1);
+});
+
+test("right-click mark all read for feeds and folders requires no confirmation", async () => {
+    const ui = setup();
+    await ui.open(false, "Mark all read").onclick();
+    await ui.open(true, "Mark all read").onclick();
+    assert.deepEqual(ui.marks.map(names => Array.from(names)), [[1], [1, 2]]);
+    assert.deepEqual(ui.confirms, []);
+    await ui.open(false, "Delete feed").onclick();
+    await ui.open(true, "Delete folder").onclick();
+    assert.equal(ui.confirms.length, 2);
+    assert.deepEqual(ui.requests, []);
 });

@@ -153,7 +153,6 @@ function showSourceMenu(e, id, currentSection, folderNames = null, folderName = 
     }
     const mark = element("button", "Mark all read");
     mark.onclick = async () => {
-        if (!window.confirm("Mark all articles in " + label + " as read?")) return;
         try { await markSourcesRead(folderNames || [id]); } catch (_) {}
     };
     if (!folderNames || folderNames.length) menu.append(mark);

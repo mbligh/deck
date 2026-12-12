@@ -267,7 +267,8 @@ JSON POSTs, with bounded request size.
   imports. Export groups active RSS URLs by current folder/name, omitting
   non-RSS sources. DTD/entity declarations are forbidden.
 - Right-click menus support rename, delete and mark all read on folders and
-  sources, plus move on sources. Deletion preserves articles and is refused
+  sources, plus move on sources. Right-click mark all read acts immediately
+  without confirmation. Deletion preserves articles and is refused
   while a relevant background import is running.
 
 Main API routes:
