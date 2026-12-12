@@ -80,6 +80,61 @@ class DashboardTest(unittest.TestCase):
             self.assertTrue({r["id"] for r in first["articles"]}.isdisjoint(
                 r["id"] for r in second["articles"]))
 
+    def test_bookmarks_are_independent_per_user_and_persist(self):
+        article = str(self.id)
+        self.assertFalse(self.data.detail(article)["bookmarked"])
+        self.assertEqual(self.data.list([], 0, view="bookmarked")["articles"], [])
+        self.data.change_bookmark({"id": article, "bookmarked": True})
+        self.data.change_bookmark({"id": article, "bookmarked": True})
+        self.assertEqual(self.db.bookmarks.count_documents({}), 1)
+        self.assertTrue(DashboardData(self.db).detail(article)["bookmarked"])
+        self.assertFalse(self.data.detail(article)["read"])
+        self.data.change_read({"id": article, "read": True})
+        self.assertEqual(self.data.list([], 0)["articles"], [])
+        for view in ("all", "bookmarked"):
+            rows = self.data.list([1, 2], 0, view=view)["articles"]
+            self.assertEqual(len(rows), 1)
+            self.assertTrue(rows[0]["bookmarked"])
+            self.assertTrue(rows[0]["read"])
+        self.assertEqual(self.data.list([999], 0, view="bookmarked")["articles"], [])
+        counts = self.data.sources()
+        self.assertEqual((counts["total"], counts["total_all"], counts["total_bookmarked"]), (0, 1, 1))
+        self.assertTrue(all(s["bookmark_count"] == 1 for g in counts["groups"] for s in g["sources"]))
+        other = DashboardData(self.db, user="other")
+        self.assertFalse(other.detail(article)["bookmarked"])
+        self.assertFalse(other.detail(article)["read"])
+        other.change_bookmark({"id": article, "bookmarked": True})
+        self.data.change_bookmark({"id": article, "bookmarked": False})
+        self.data.change_bookmark({"id": article, "bookmarked": False})
+        self.assertFalse(self.data.detail(article)["bookmarked"])
+        self.assertTrue(self.data.detail(article)["read"])
+        self.assertTrue(other.detail(article)["bookmarked"])
+        self.assertEqual(self.db.bookmarks.count_documents({}), 1)
+        other.change_source(1, "delete")
+        self.assertTrue(other.detail(article)["bookmarked"])
+        self.assertEqual(len(other.list([], 0, view="bookmarked")["articles"]), 1)
+
+    def test_bookmarked_pagination_and_validation(self):
+        from unittest.mock import patch
+        ids = [self.id]
+        for n in range(3):
+            ids.append(self.db.articles.insert_one({"sources": [1], "time": datetime.now(timezone.utc),
+                "download": {"status": "succeeded"}}).inserted_id)
+        for identifier in ids:
+            self.data.change_bookmark({"id": str(identifier), "bookmarked": True})
+        with patch("dashboard.server.ARTICLE_PAGE_SIZE", 2):
+            first = self.data.list([1], 0, view="bookmarked")
+            second = self.data.list([1], 2, view="bookmarked")
+            self.assertTrue(first["more"])
+            self.assertFalse(second["more"])
+            self.assertEqual({r["id"] for r in first["articles"] + second["articles"]}, set(map(str, ids)))
+        for body in ({"id": "bad", "bookmarked": True}, {"id": str(self.id), "bookmarked": 1},
+                     {"id": "000000000000000000000000", "bookmarked": True}):
+            with self.assertRaises(ValueError):
+                self.data.change_bookmark(body)
+        with self.assertRaises(ValueError):
+            self.data.list([], 0, view="bogus")
+
     def test_detail_and_legacy(self):
         row = self.data.detail(str(self.id))
         self.assertIn('href="https://example.org/b"', row["html"])
@@ -154,7 +209,7 @@ class DashboardTest(unittest.TestCase):
                 self.assertEqual(self.db.folders.find_one({"_id": self.db.subscriptions.find_one({"_id": 1})["folder_id"]})["name"], "World")
                 with urlopen(base + "/api/sources") as response:
                     groups = json.load(response)["groups"]
-                    self.assertIn({"id": 1, "name": "BBC News", "count": 1},
+                    self.assertIn({"id": 1, "name": "BBC News", "count": 1, "all_count": 1, "bookmark_count": 0},
                                   next(g["sources"] for g in groups if g["name"] == "World"))
                 with urlopen(base + "/api/opml") as response:
                     self.assertIn("attachment", response.headers["Content-Disposition"])
@@ -169,6 +224,19 @@ class DashboardTest(unittest.TestCase):
                     self.assertEqual(json.load(response)["articles"], [])
                 with urlopen(base + "/api/articles?source=1&view_read=1") as response:
                     self.assertEqual(len(json.load(response)["articles"]), 1)
+                req = Request(base + "/api/bookmark", data=json.dumps({"id": str(self.id), "bookmarked": True}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
+                with urlopen(req) as response:
+                    self.assertEqual(json.load(response)["total_bookmarked"], 1)
+                with urlopen(base + "/api/articles?view=bookmarked") as response:
+                    self.assertTrue(json.load(response)["articles"][0]["bookmarked"])
+                with urlopen(base + "/api/articles?view=all") as response:
+                    self.assertEqual(len(json.load(response)["articles"]), 1)
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(base + "/api/articles?view=invalid")
+                self.assertEqual(error.exception.code, 400)
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(Request(base + "/api/bookmark", data=b'{}', headers={"Origin": "http://example.com", "Content-Type": "application/json"}))
+                self.assertEqual(error.exception.code, 403)
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base + "/api/articles?offset=-1")
                 self.assertEqual(error.exception.code, 400)
@@ -272,7 +340,7 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(self.data.list([1], 0, view_read=True)["articles"][0]["read"])
         entry = next(s for g in self.data.sources()["groups"] for s in g["sources"]
                      if s["id"] == 1)
-        self.assertEqual(entry, {"id": 1, "name": "BBC News.com", "count": 0})
+        self.assertEqual(entry, {"id": 1, "name": "BBC News.com", "count": 0, "all_count": 1, "bookmark_count": 0})
         outline = next(n for n in ET.fromstring(self.data.export_opml()).iter("outline")
                        if n.get("xmlUrl") == "https://bbc.example/rss")
         self.assertEqual(outline.get("text"), "BBC News.com")

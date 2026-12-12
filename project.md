@@ -64,6 +64,7 @@ No local database fallback exists.
 | `folders` | Numeric immutable `_id`, mutable `name`, derived case-folded `name_key` |
 | `subscriptions` | Numeric immutable `_id`, `name`, `name_key`, numeric `folder_id`, `format`, `urls` array, `time_enabled`, optional `rss_filter` |
 | `articles` | BSON ObjectId, unique normalized `url`, numeric `sources` array, title, summary, time, inserted, last_seen, source_metadata, download/parse state, raw_html, raw_html_encoding, cooked, markdown, read_seq; optional thumbnail |
+| `bookmarks` | One document per bookmarked article and user, composite `_id: {user, article}`, indexed user and BSON article ObjectId; independent of read state |
 | `read_state` | Composite `_id` object {user, source}, plus user, numeric source ID, read_through, read_ranges |
 | `read_counters` | Numeric source `_id`, `next` (highest allocated read sequence) |
 | `catalog_counters` | Separate atomic integer allocators for `sources` and `folders`; IDs are never reused |
@@ -228,7 +229,7 @@ links, images and tables enabled; comments disabled.
 
 Run `./deck_dashboard` (default http://127.0.0.1:8788/) or use --bind and
 --port for a trusted LAN. No authentication or TLS; read-state user is
-currently fixed to mbligh. The service makes outbound requests to user-supplied
+defaults to mbligh (use --user to select a separate trusted-LAN profile; this is not authentication). The service makes outbound requests to user-supplied
 feeds. **Never expose it publicly.** Mutating browser requests are same-origin
 JSON POSTs, with bounded request size.
 
@@ -239,7 +240,7 @@ JSON POSTs, with bounded request size.
 - Only download.status=succeeded articles are visible, even if parsing failed.
   Lists are newest publication first with insertion time and ID tie-breakers;
   500 items per page, then Load More. All articles and each folder/source
-  have selectable lists. Sidebar counts represent unread articles.
+  have selectable lists. Sidebar counts represent the active view (unread, bookmarked or all).
 - Reader displays allowlisted reconstructed cooked HTML or legacy parse.html;
   if missing, shows RSS summary and parse-status notice. The original
   article link opens separately. Never serve raw_html. Relative image URLs
@@ -260,7 +261,7 @@ JSON POSTs, with bounded request size.
   subscription immediately, then indexes/downloads up to 100 articles in a
   background thread; later cron runs handle remaining work. Import job
   progress is only in memory.
-- Hamburger menu contains View Read, mark section read, OPML import/export.
+- Hamburger menu contains a three-way View All / View Bookmarked / View Unread selector (default Unread), mark section read, OPML import/export. Bookmark icons appear in the article list and reader; they toggle saving without changing read state or selection.
   OPML 1/2 import retains nested paths as flat folder labels, skips duplicate
   normalized URLs and assigns unique names; scheduled indexing handles those
   imports. Export groups active RSS URLs by current folder/name, omitting
@@ -273,13 +274,14 @@ Main API routes:
 
 | Method/path | Purpose |
 | --- | --- |
-| GET /api/sources | Folder/source ID/name map and unread counts, including historical labels |
-| GET /api/articles?source=17&offset=0&view_read=0 | Paginated metadata list; repeat source for folder-wide filter |
-| GET /api/articles/{article_id} | Sanitized reader content, metadata, parse status and read flag |
+| GET /api/sources | Folder/source ID/name map and unread, all and bookmark counts, including historical labels |
+| GET /api/articles?source=17&offset=0&view=unread | Paginated metadata list with read/bookmarked flags; view=unread/all/bookmarked; repeat source for folder-wide filter (legacy view_read supported) |
+| GET /api/articles/{article_id} | Sanitized reader content, metadata, parse status and read/bookmarked flags |
 | POST /api/discover | Search/direct discovery of available feeds |
 | POST /api/sources; GET /api/source-job?id=17 | Add a subscription and poll background import |
 | POST /api/source-action | Rename, move or delete source/folder by numeric ID |
 | GET/POST /api/opml | Export/import OPML |
+| POST /api/bookmark | Set per-user bookmark state with article id and bookmarked boolean; returns updated counts |
 | POST /api/read | Mark article read/unread or mark selected sources/all read |
 
 ### Read tracking
@@ -293,11 +295,14 @@ regardless of publication date; never renumber a source after allocation.
 Shared articles are considered read if **any** source membership is read.
 Explicit article read/unread updates all memberships; mark all read advances
 the selected source ranges. The first automatically previewed item is not
-marked read; deliberate selection marks read after display. View Read
-defaults off. Newly read rows remain visible in the current list until
-switching feeds/folders, refreshing or toggling View Read; counts update
-immediately. Pagination tracks unread rows to avoid skips. Zero-count sources
-and folders are hidden on unread-only reloads. Mark unread reverses an
+marked read; deliberate selection marks read after display. View Unread
+is the default. Newly read or unbookmarked rows remain visible in the current
+filtered list until switching feeds/folders, refreshing or changing the view;
+counts update immediately. Pagination tracks matching rows to avoid skips.
+View Bookmarked includes saved articles regardless of read state; bookmarks
+survive unsubscribing because they refer to the stable article ID, and are
+stored independently per profile. Empty sources and folders are hidden on
+unread/bookmarked reloads, but shown in View All. Mark unread reverses an
 individual selection. There is no automatic history expiration.
 
 The dashboard computes read-state snapshots from projected article metadata and
@@ -370,7 +375,7 @@ unnecessary video player HTML and compacting raw storage substantially reduced
 usage. The current storage headroom is not recorded here; check live Atlas
 stats before large migrations. The existing `./export_all` exports only
 articles/sites into ignored exports/; it is **not a full database backup**.
-Use a full database backup including catalog, counters and read state for
+Use a full database backup including catalog, counters, bookmarks and read state for
 schema changes. No automatic retention/pruning policy is implemented.
 
 ### Numeric catalog migration (already completed on the current database)

@@ -18,7 +18,7 @@ import deck
 import catalog
 import pipeline
 import health
-from dashboard.read_state import ReadState
+from dashboard.read_state import ReadState, USER
 from dashboard.discovery import discover
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -97,34 +97,65 @@ def article_meta(row):
 
 
 class DashboardData:
-    def __init__(self, db):
+    def __init__(self, db, user=USER):
         catalog.require_ready(db)
         self.db = db
         self.articles = db.articles
         self.jobs = {}
         self.job_lock = threading.Lock()
         self.read_lock = threading.RLock()
-        self.read_state = ReadState(db)
+        self.read_state = ReadState(db, user)
+        self.user = user
+        self.db.bookmarks.create_index("user")
+
+    def bookmarked_ids(self):
+        return {r["article"] for r in self.db.bookmarks.find({"user": self.user}, {"article": 1})}
+
+    def change_bookmark(self, body):
+        identifier, bookmarked = body.get("id"), body.get("bookmarked")
+        if not isinstance(identifier, str) or not ObjectId.is_valid(identifier) or type(bookmarked) is not bool:
+            raise ValueError("Invalid bookmark state")
+        article = ObjectId(identifier)
+        with self.read_lock:
+            if not self.articles.find_one({"_id": article, **VISIBLE_ARTICLES}, {"_id": 1}):
+                raise ValueError("Article not found")
+            key = {"_id": {"user": self.user, "article": article}}
+            if bookmarked:
+                self.db.bookmarks.update_one(key, {"$setOnInsert": {
+                    "user": self.user, "article": article}}, upsert=True)
+            else:
+                self.db.bookmarks.delete_one(key)
+            return self.sources()
 
     def sources(self):
         with self.read_lock:
             rows, states = self.read_state.snapshot()
-            counts = {}
-            unread = 0
+            bookmarks = self.bookmarked_ids()
+            counts, all_counts, bookmark_counts = {}, {}, {}
+            unread = total_bookmarked = 0
             for row in rows:
+                names = set(row.get("sources", []))
+                for name in names:
+                    all_counts[name] = all_counts.get(name, 0) + 1
+                if row["_id"] in bookmarks:
+                    total_bookmarked += 1
+                    for name in names:
+                        bookmark_counts[name] = bookmark_counts.get(name, 0) + 1
                 if not self.read_state.is_read(row, states):
                     unread += 1
-                    for name in set(row.get("sources", [])):
+                    for name in names:
                         counts[name] = counts.get(name, 0) + 1
         folders = list(self.db.folders.find())
         groups = {r["_id"]: {"id": r["_id"], "name": r["name"], "sources": []} for r in folders}
         for source in deck.configured_sources(self.db):
             groups[source.folder_id]["sources"].append({"id": source.id, "name": source.name,
-                                                        "count": counts.get(source.id, 0)})
+                                                        "count": counts.get(source.id, 0),
+                                                        "all_count": all_counts.get(source.id, 0),
+                                                        "bookmark_count": bookmark_counts.get(source.id, 0)})
         order = sorted(groups.values(), key=lambda g: (
             DEFAULT_SECTIONS.index(g["name"]) if g["name"] in DEFAULT_SECTIONS else len(DEFAULT_SECTIONS),
             g["name"].casefold()))
-        return {"total": unread, "groups": order,
+        return {"total": unread, "total_all": len(rows), "total_bookmarked": total_bookmarked, "groups": order,
                 "sections": [g["name"] for g in order],
                 "source_names": catalog.source_names(self.db)}
 
@@ -303,7 +334,11 @@ class DashboardData:
                     self.read_state.set(int(name), seq, read)
             return self.sources()
 
-    def list(self, sources, offset, view_read=False):
+    def list(self, sources, offset, view_read=False, *, view=None):
+        # Keep old clients' view_read parameter working.
+        view = view if view is not None else ("all" if view_read else "unread")
+        if view not in ("unread", "all", "bookmarked"):
+            raise ValueError("Invalid article view")
         query = dict(VISIBLE_ARTICLES)
         if sources:
             query["sources"] = {"$in": sources}
@@ -311,11 +346,12 @@ class DashboardData:
         with self.read_lock:
             snapshot, states = self.read_state.snapshot()
             by_id = {row["_id"]: row for row in snapshot}
-            if not view_read:
+            bookmarks = self.bookmarked_ids()
+            if view != "all":
                 selected = set(sources)
                 ids = [row["_id"] for row in reversed(snapshot)
                        if (not selected or selected.intersection(row.get("sources", [])))
-                       and not self.read_state.is_read(row, states)]
+                       and (row["_id"] in bookmarks if view == "bookmarked" else not self.read_state.is_read(row, states))]
                 query["_id"] = {"$in": ids[offset:offset + ARTICLE_PAGE_SIZE + 1]}
                 offset = 0
         rows = list(self.articles.aggregate([
@@ -325,7 +361,7 @@ class DashboardData:
             {"$skip": offset},
             {"$limit": ARTICLE_PAGE_SIZE + 1},
         ]))
-        return {"articles": [{**article_meta(r), "read": self.read_state.is_read(by_id.get(r["_id"], {}), states)} for r in rows[:ARTICLE_PAGE_SIZE]], "more": len(rows) > ARTICLE_PAGE_SIZE}
+        return {"articles": [{**article_meta(r), "read": self.read_state.is_read(by_id.get(r["_id"], {}), states), "bookmarked": r["_id"] in bookmarks} for r in rows[:ARTICLE_PAGE_SIZE]], "more": len(rows) > ARTICLE_PAGE_SIZE}
 
     def detail(self, identifier):
         if not ObjectId.is_valid(identifier):
@@ -343,6 +379,7 @@ class DashboardData:
             else:
                 states = self.read_state.states()
             result["read"] = self.read_state.is_read(row, states)
+            result["bookmarked"] = self.db.bookmarks.find_one({"_id": {"user": self.user, "article": row["_id"]}}, {"_id": 1}) is not None
         base = safe_url(row.get("download", {}).get("final_url")) or result["url"]
         parsed = row.get("parse", {})
         result["html"] = sanitize(row.get("cooked") or parsed.get("html"), base)
@@ -369,7 +406,7 @@ def make_handler(data):
             self.respond(status, json.dumps(value, ensure_ascii=False).encode())
 
         def do_POST(self):
-            if self.path not in ("/api/sources", "/api/source-action", "/api/opml", "/api/read", "/api/discover"):
+            if self.path not in ("/api/sources", "/api/source-action", "/api/opml", "/api/read", "/api/bookmark", "/api/discover"):
                 return self.json(404, {"error": "Not found"})
             # JSON-only same-origin requests; reject cross-site browser writes.
             if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
@@ -387,6 +424,8 @@ def make_handler(data):
                     return self.json(200, discover(body.get("query")))
                 if self.path == "/api/read":
                     return self.json(200, data.change_read(body))
+                if self.path == "/api/bookmark":
+                    return self.json(200, data.change_bookmark(body))
                 if self.path == "/api/opml":
                     return self.json(200, data.import_opml(body.get("xml")))
                 if self.path == "/api/source-action":
@@ -416,7 +455,7 @@ def make_handler(data):
                     offset = int(params.get("offset", ["0"])[0])
                     if not 0 <= offset <= 100000:
                         raise ValueError("Invalid offset")
-                    return self.json(200, data.list([int(n) for n in params.get("source", [])], offset, params.get("view_read", ["0"])[0] == "1"))
+                    return self.json(200, data.list([int(n) for n in params.get("source", [])], offset, params.get("view_read", ["0"])[0] == "1", view=params.get("view", [None])[0]))
                 if url.path.startswith("/api/articles/"):
                     result = data.detail(url.path.rsplit("/", 1)[1])
                     if result is not None:
@@ -435,13 +474,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8788)
+    parser.add_argument("--user", default=USER, help="Trusted-LAN read and bookmark profile")
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535")
     try:
         db = deck.get_database()
         db.command("ping")
-        with ThreadingHTTPServer((args.bind, args.port), make_handler(DashboardData(db))) as server:
+        with ThreadingHTTPServer((args.bind, args.port), make_handler(DashboardData(db, user=args.user))) as server:
             print(f"Deck dashboard listening on http://{args.bind}:{args.port}/", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:

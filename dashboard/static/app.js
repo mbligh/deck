@@ -27,7 +27,9 @@ let filter = [], offset = 0, listVersion = 0, detailVersion = 0;
 let selectedSource, selectedItem, markCurrentRead;
 let loadingList = false, crossingFeed = false;
 let readWrites = Promise.resolve();
-let viewRead = false;
+let viewMode = "unread";
+let lastCounts, readerBookmark;
+const pendingBookmarks = new Set();
 
 // Keep every loaded article visible until the list is reloaded.
 // Pagination still counts only rows matching the server's filter.
@@ -41,26 +43,33 @@ function selectItem(item) {
 }
 function updateItemRead(item, read) {
     const wasRead = item.classList.contains("read");
-    if (!viewRead && wasRead !== read) offset = Math.max(0, offset + (read ? -1 : 1));
+    if (viewMode === "unread" && wasRead !== read) offset = Math.max(0, offset + (read ? -1 : 1));
     item.classList.toggle("read", read);
 }
 function updateVisibility() {
-    for (const b of sources.querySelectorAll(".source[data-feed]")) b.hidden = !viewRead && Number(b.querySelector(".count").textContent) === 0;
-    for (const folder of sources.querySelectorAll("details.feed-folder")) folder.hidden = !viewRead && !Array.from(folder.querySelectorAll(".source[data-feed]")).some(b => !b.hidden);
+    for (const b of sources.querySelectorAll(".source[data-feed]")) b.hidden = viewMode !== "all" && Number(b.querySelector(".count").textContent) === 0;
+    for (const folder of sources.querySelectorAll("details.feed-folder")) folder.hidden = viewMode !== "all" && !Array.from(folder.querySelectorAll(".source[data-feed]")).some(b => !b.hidden);
 }
 
+function viewCount(row) {
+    return viewMode === "bookmarked" ? row.bookmark_count : viewMode === "all" ? row.all_count : row.count;
+}
+function viewTotal(data) {
+    return viewMode === "bookmarked" ? data.total_bookmarked : viewMode === "all" ? data.total_all : data.total;
+}
 function applyCounts(data) {
-    const counts = new Map(data.groups.flatMap(g => g.sources.map(s => [s.id, s.count])));
+    lastCounts = data;
+    const counts = new Map(data.groups.flatMap(g => g.sources.map(s => [s.id, viewCount(s)])));
     for (const b of sources.querySelectorAll('.source')) {
         const count = b.querySelector('.count');
         if (!count) continue;
-        if (!b.sourceNames.length) count.textContent = data.total;
+        if (!b.sourceNames.length) count.textContent = viewTotal(data);
         else if (b.hasAttribute("data-feed")) count.textContent = counts.get(b.sourceNames[0]) ?? 0;
     }
 }
-function writeRead(body) {
+function writeState(path, body) {
     const job = readWrites.then(async () => {
-        const response = await fetch('/api/read', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+        const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'HTTP ' + response.status);
         applyCounts(data);
@@ -68,6 +77,49 @@ function writeRead(body) {
     readWrites = job.catch(err => window.alert(err.message));
     return job;
 }
+function writeRead(body) { return writeState('/api/read', body); }
+
+function paintBookmark(button, bookmarked) {
+    button.bookmarked = Boolean(bookmarked);
+    button.classList.toggle("bookmarked", button.bookmarked);
+    button.setAttribute("aria-pressed", String(button.bookmarked));
+    button.title = button.bookmarked ? "Remove bookmark" : "Bookmark article";
+    button.setAttribute("aria-label", button.title);
+}
+function bookmarkButton(id, bookmarked) {
+    const button = element("button", null, "bookmark-toggle");
+    button.type = "button";
+    button.articleId = id;
+    button.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 4h12v17l-6-4-6 4z"/></svg>';
+    paintBookmark(button, bookmarked);
+    button.disabled = pendingBookmarks.has(id);
+    button.onclick = async e => {
+        e.stopPropagation();
+        if (pendingBookmarks.has(id)) return;
+        const value = !button.bookmarked;
+        pendingBookmarks.add(id);
+        const controls = () => [
+            ...Array.from(articles.querySelectorAll(".item")).filter(item => item.articleId === id).map(item => item.bookmarkButton),
+            ...(readerBookmark?.articleId === id ? [readerBookmark] : [])
+        ].filter(Boolean);
+        for (const control of controls()) control.disabled = true;
+        button.disabled = true;
+        try {
+            await writeState('/api/bookmark', {id, bookmarked: value});
+            for (const item of articles.querySelectorAll(".item")) {
+                if (item.articleId === id && item.bookmarkButton.bookmarked !== value && viewMode === "bookmarked")
+                    offset = Math.max(0, offset + (value ? 1 : -1));
+            }
+            for (const control of controls()) paintBookmark(control, value);
+        } catch (_) {} finally {
+            pendingBookmarks.delete(id);
+            for (const control of controls()) control.disabled = false;
+            button.disabled = false;
+        }
+    };
+    return button;
+}
+
 async function markSourcesRead(names) {
     await writeRead({action: "all", sources: names});
     let refreshDetail = false;
@@ -277,16 +329,23 @@ function addSourceControl() {
         if (!window.confirm("Mark all currently downloaded articles in this section as read?")) return;
         try { await markSourcesRead([...filter]); } catch (_) {}
     };
-    const viewLabel = element("label", null, "view-read");
-    const viewBox = element("input");
-    viewBox.type = "checkbox";
-    viewBox.checked = viewRead;
+    const viewLabel = element("label", null, "view-selector");
+    const viewBox = element("select");
+    viewBox.setAttribute("aria-label", "Article view");
+    for (const [value, label] of [["all", "View All"], ["bookmarked", "View Bookmarked"], ["unread", "View Unread"]]) {
+        const option = element("option", label);
+        option.value = value;
+        viewBox.append(option);
+    }
+    viewBox.value = viewMode;
     viewBox.onchange = async () => {
-        viewRead = viewBox.checked;
         await readWrites;
+        viewMode = viewBox.value;
+        if (lastCounts) applyCounts(lastCounts);
+        menu.open = false;
         await loadList();
     };
-    viewLabel.append(viewBox, document.createTextNode("View Read"));
+    viewLabel.append(viewBox);
     const healthButton = element("button", "Source Health…");
     healthButton.onclick = () => { menu.open = false; showSourceHealth(); };
     options.append(viewLabel, importButton, exportLink, markAll, healthButton);
@@ -419,7 +478,8 @@ async function loadSources(selectName = null, reload = false) {
         const data = await api("/api/sources");
         sections = data.sections;
         sourceLabels = new Map(Object.entries(data.source_names).map(([id, name]) => [Number(id), name]));
-        const all = sourceButton("All articles", data.total, []);
+        lastCounts = data;
+        const all = sourceButton("All articles", viewTotal(data), []);
         const control = sources.querySelector(".add-source") || addSourceControl();
         const previous = [...filter];
         const previousFolder = selectedSource?.folderId;
@@ -438,7 +498,7 @@ async function loadSources(selectName = null, reload = false) {
             if (names.length) folder.append(groupButton);
             if (names.length && !selectName && previousFolder === group.id) preferred = groupButton;
             for (const s of group.sources) {
-                const b = sourceButton(s.name, s.count, [s.id]);
+                const b = sourceButton(s.name, viewCount(s), [s.id]);
                 b.dataset.feed = "";
                 b.oncontextmenu = e => showSourceMenu(e, s.id, group.name);
                 folder.append(b);
@@ -466,6 +526,7 @@ async function loadList(append = false, markFirst = false) {
         offset = 0;
         selectedItem = null;
         markCurrentRead = null;
+        readerBookmark = null;
         message(articles, "Loading articles…");
         message(reader, "Select an article.");
         articles.scrollTop = 0;
@@ -475,7 +536,7 @@ async function loadList(append = false, markFirst = false) {
     await readWrites;
     if (version !== listVersion) return;
     if (!append) updateVisibility();
-    const query = new URLSearchParams({offset: String(offset), view_read: viewRead ? "1" : "0"});
+    const query = new URLSearchParams({offset: String(offset), view: viewMode});
     for (const name of filter) query.append("source", name);
     try {
         const data = await api("/api/articles?" + query);
@@ -487,8 +548,11 @@ async function loadList(append = false, markFirst = false) {
         }
         let first;
         for (const a of data.articles) {
-            const b = element("button", null, "item");
-            b.append(element("span", a.title, "item-title"), element("span", metadata(a), "meta"));
+            const b = element("div", null, "item");
+            const open = element("button", null, "item-open");
+            open.append(element("span", a.title, "item-title"), element("span", metadata(a), "meta"));
+            b.bookmarkButton = bookmarkButton(a.id, a.bookmarked);
+            b.append(open, b.bookmarkButton);
             b.classList.toggle("read", a.read);
             b.articleId = a.id;
             b.articleSources = a.sources;
@@ -555,9 +619,14 @@ function checkArticleImages(content) {
 async function loadDetail(id, mark = false) {
     const version = ++detailVersion;
     markCurrentRead = null;
+    readerBookmark = null;
     message(reader, "Loading article…");
     reader.scrollTop = 0;
     try {
+        await readWrites;
+        if (version !== detailVersion) return;
+        const rowBookmark = selectedItem?.articleId === id ? selectedItem.bookmarkButton : null;
+        const previousBookmark = rowBookmark?.bookmarked;
         const a = await api("/api/articles/" + encodeURIComponent(id));
         if (version !== detailVersion) return;
         const page = element("article", null, "reader-inner");
@@ -591,7 +660,9 @@ async function loadDetail(id, mark = false) {
             if (selectedItem?.articleId === id && !isRead && !toggle.disabled)
                 return setRead(true);
         };
-        meta.append(document.createTextNode(" · "), toggle);
+        readerBookmark = bookmarkButton(id, rowBookmark && rowBookmark.bookmarked !== previousBookmark
+            ? rowBookmark.bookmarked : a.bookmarked);
+        meta.append(document.createTextNode(" · "), readerBookmark, document.createTextNode(" · "), toggle);
         page.append(meta);
         const content = element("div", null, "content");
         observeArticleImages(content);
@@ -622,7 +693,7 @@ function nextFeed(current) {
     const index = feeds.indexOf(last);
     if (index < 0) return null;
     // Sidebar visibility is deferred, so consult the current unread counts.
-    return feeds.slice(index + 1).find(b => viewRead || Number(b.querySelector(".count").textContent) > 0) || null;
+    return feeds.slice(index + 1).find(b => viewMode === "all" || Number(b.querySelector(".count").textContent) > 0) || null;
 }
 async function advanceFeed() {
     crossingFeed = true;

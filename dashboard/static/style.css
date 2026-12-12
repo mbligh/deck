@@ -18,7 +18,15 @@ details .source { padding-left: 23px; }
 summary { cursor: pointer; padding: 4px 8px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .source-label { overflow-wrap: anywhere; }
-.item { width: 100%; display: block; padding: 6px 9px; border-bottom: 1px solid var(--edge); }
+.item { width: 100%; display: flex; align-items: flex-start; border-bottom: 1px solid var(--edge); }
+.item.selected { background: var(--selected); color: #eef5ff; }
+.item-open { flex: 1; min-width: 0; padding: 6px 9px; }
+.bookmark-toggle { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; padding: 4px; color: var(--muted); vertical-align: middle; }
+.item > .bookmark-toggle { margin: 3px 4px 0 0; }
+.bookmark-toggle svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+.bookmark-toggle.bookmarked { color: #e3b768; }
+.bookmark-toggle.bookmarked svg { fill: currentColor; }
+.bookmark-toggle:disabled { opacity: .55; cursor: default; }
 .item-title { display: block; font-size: 13px; font-weight: 550; line-height: 1.35; overflow-wrap: anywhere; }
 .meta { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .item .meta { display: block; margin-top: 2px; }
@@ -63,7 +71,8 @@ a { color: #86b9eb; }
 .read-toggle { padding: 0 3px; color: #86b9eb; text-decoration: underline; }
 
 #sources [hidden], #articles [hidden] { display: none !important; }
-.view-read { display: flex; align-items: center; gap: 5px; padding: 7px 9px; white-space: nowrap; cursor: pointer; }
+.view-selector { display: block; padding: 7px 9px; }
+.view-selector select { font: inherit; width: 100%; color: inherit; background: #242930; border: 1px solid var(--edge); padding: 4px; }
 
 
 .feed-discovery { color: #e0e4e9; background: #202328; border: 1px solid var(--edge); width: min(550px, 90vw); max-height: 80vh; padding: 12px; overflow: auto; }
