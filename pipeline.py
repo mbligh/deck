@@ -124,6 +124,64 @@ class WiredDownloader(Downloader):
                           base_url=base_url)
 
 
+class NationalGeographicPhotoDownloader(Downloader):
+    """A Photo of the Day carousel represents one selected photograph."""
+    def parse_html(self, raw, *, base_url=None):
+        soup = BeautifulSoup(raw, "html.parser")
+        absolutize_references(soup, base_url)
+        galleries = soup.select(".MediaSpotlightGallery")
+        metadata = {absolute_reference(tag.get("content", ""), base_url)
+                    for tag in soup.select('meta[property="og:image"]')}
+        metadata.discard("")
+        if len(galleries) != 1 or len(metadata) != 1:
+            return super().parse_html(raw, base_url=base_url)
+        gallery = galleries[0]
+        src = metadata.pop()
+        try:
+            parts = urlsplit(src)
+        except ValueError:
+            return super().parse_html(raw, base_url=base_url)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None:
+            return super().parse_html(raw, base_url=base_url)
+        # The active photo matches the page metadata; other carousel slides
+        # may be placeholders or even preloaded full-size neighboring photos.
+        matches = gallery.select("img.Gallery__Image[src]")
+        matches = [image for image in matches if image["src"] == src]
+        if len(matches) != 1:
+            return super().parse_html(raw, base_url=base_url)
+        image = matches[0]
+        cooked = BeautifulSoup("", "html.parser")
+        figure = cooked.new_tag("figure")
+        figure.append(cooked.new_tag("img", attrs={"src": src, "alt": image.get("alt", "")}))
+        credits = gallery.select(".Caption__Credit")
+        if len(credits) == 1 and credits[0].get_text(strip=True):
+            credit = cooked.new_tag("figcaption")
+            credit.string = credits[0].get_text(" ", strip=True)
+            figure.append(credit)
+        # Preserve the currently displayed title and prose, including links,
+        # while ignoring inactive slides and unrelated site navigation.
+        titles = gallery.select(".Caption__Title")
+        captions = gallery.select(".Caption__Text")
+        if len(titles) > 1 or len(captions) > 1:
+            return super().parse_html(raw, base_url=base_url)
+        if titles and titles[0].get_text(strip=True):
+            heading = cooked.new_tag("h2")
+            heading.string = titles[0].get_text(" ", strip=True)
+            cooked.append(heading)
+        cooked.append(figure)
+        if captions:
+            for node in captions[0].select("script, style, noscript, iframe, button, form, img, svg, [aria-hidden=true]"):
+                node.decompose()
+            for node in captions[0].find_all(True):
+                if node.name not in {"p", "a", "em", "strong", "b", "i", "br", "ul", "ol", "li", "blockquote"}:
+                    node.unwrap()
+                else:
+                    node.attrs = {"href": node["href"]} if node.name == "a" and node.get("href") else {}
+            for child in list(captions[0].contents):
+                cooked.append(child.extract())
+        return cooked_fields(str(cooked))
+
+
 class XKCDDownloader(Downloader):
     """A numbered comic is an image, not a prose article."""
     def parse_html(self, raw, *, base_url=None):
@@ -212,6 +270,9 @@ def downloader_for(url):
         return GuardianDownloader()
     if host in ("wired.com", "www.wired.com"):
         return WiredDownloader()
+    if host in ("nationalgeographic.com", "www.nationalgeographic.com") and re.fullmatch(
+            r"/photo-of-the-day/photo/[^/]+/?", urlsplit(url).path):
+        return NationalGeographicPhotoDownloader()
     if host in ("xkcd.com", "www.xkcd.com") and re.fullmatch(r"/[0-9]+/?", urlsplit(url).path):
         return XKCDDownloader()
     if host in ("bloomberg.com", "www.bloomberg.com"):

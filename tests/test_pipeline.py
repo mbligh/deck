@@ -772,3 +772,45 @@ class SubstackFigureTests(unittest.TestCase):
         original = str(soup)
         self.assertEqual(p.normalize_substack_figures(soup), {})
         self.assertEqual(str(soup), original)
+
+class NationalGeographicPhotoTests(unittest.TestCase):
+    def test_photo_of_day_uses_current_slide_not_neighbors(self):
+        from dashboard.server import sanitize
+        url = "https://www.nationalgeographic.com/photo-of-the-day/photo/example"
+        raw = """<html><head><meta property="og:image" content="https://i.natgeofe.com/current.jpg"></head>
+        <body><div class="MediaSpotlightGallery">
+          <div class="Gallery">
+            <img class="Gallery__Image" src="data:image/gif;base64,placeholder">
+            <img class="Gallery__Image" src="https://i.natgeofe.com/neighbor.jpg">
+            <img class="Gallery__Image" src="https://i.natgeofe.com/current.jpg" alt="Current photo">
+          </div>
+          <div class="Caption"><p class="Caption__Title">December 12 | Photo title</p>
+          <div class="Caption__Text"><span><p>A brief caption with a <a href="/example">link</a>.</p></span>
+          <button>Read more</button></div>
+          <span class="Caption__Credit">Photograph by Example</span></div></div>
+          <footer><img src="/logo.png"></footer></body></html>"""
+        adapter = p.downloader_for(url)
+        self.assertIsInstance(adapter, p.NationalGeographicPhotoDownloader)
+        result = adapter.parse_html(p.unpack_raw_html({
+            "raw_html": p.pack_raw_html(raw), "raw_html_encoding": p.RAW_ENCODING}), base_url=url)
+        for output in (result["cooked"], result["markdown"], sanitize(result["cooked"], url)):
+            self.assertEqual(output.count("https://i.natgeofe.com/current.jpg"), 1)
+            self.assertIn("Current photo", output)
+            self.assertIn("Photo title", output)
+            self.assertIn("Photograph by Example", output)
+            self.assertIn("A brief caption", output)
+            self.assertIn("https://www.nationalgeographic.com/example", output)
+            for unrelated in ("neighbor.jpg", "logo.png", "placeholder", "Read more"):
+                self.assertNotIn(unrelated, output)
+
+    def test_scoped_dispatch_and_ambiguous_photo_fallback(self):
+        for url in ("https://www.nationalgeographic.com/travel/article/example",
+                    "https://nationalgeographic.com.evil.test/photo-of-the-day/photo/example"):
+            self.assertIs(type(p.downloader_for(url)), p.Downloader)
+        url = "https://www.nationalgeographic.com/photo-of-the-day/photo/example"
+        raw = """<meta property="og:image" content="https://example.com/current.jpg">
+        <div class="MediaSpotlightGallery"><img class="Gallery__Image" src="https://example.com/unrelated.jpg"></div>"""
+        with patch.object(p, "parse_html", return_value={"cooked": "fallback"}) as generic:
+            result = p.downloader_for(url).parse_html(raw, base_url=url)
+        self.assertEqual(result, {"cooked": "fallback"})
+        generic.assert_called_once_with(raw, base_url=url)
