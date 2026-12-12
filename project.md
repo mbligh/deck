@@ -120,7 +120,7 @@ The compact dark full-viewport reader has independently scrolling source tree,
 article list and article panes, with pointer and keyboard adjustable dividers.
 The News, Technology and Other folders are presentation-only mappings in
 dashboard/server.py; no schema changes. All sources and individual folders can
-be selected. Article lists page in batches of 100, newest publication first
+be selected. Article lists page in batches of 500, newest publication first
 (with insertion time and ID as tie-breakers). The reader displays sanitized
 cooked HTML, safely supports historical parse.html, or shows the RSS summary
 and an unavailable notice. Raw HTML is never returned. Remote HTTP(S) images

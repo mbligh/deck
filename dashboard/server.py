@@ -25,6 +25,7 @@ ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/cs
           "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 PROJECTION = {k: 1 for k in ("title", "summary", "sources", "url", "time", "inserted")}
 VISIBLE_ARTICLES = {"download.status": "succeeded"}
+ARTICLE_PAGE_SIZE = 500
 DEFAULT_SECTIONS = ("News", "Technology", "Other", "Other sources")
 TAGS = set("p h1 h2 h3 h4 h5 h6 blockquote pre code ul ol li dl dt dd strong b em i u s br hr a img figure figcaption table caption thead tbody tfoot tr th td sub sup div span".split())
 DROP = set("script style iframe object embed svg math form input button select textarea template noscript video audio".split())
@@ -289,16 +290,16 @@ class DashboardData:
                 ids = [row["_id"] for row in reversed(snapshot)
                        if (not selected or selected.intersection(row.get("sources", [])))
                        and not self.read_state.is_read(row, states)]
-                query["_id"] = {"$in": ids[offset:offset + 101]}
+                query["_id"] = {"$in": ids[offset:offset + ARTICLE_PAGE_SIZE + 1]}
                 offset = 0
         rows = list(self.articles.aggregate([
             {"$match": query},
             {"$project": PROJECTION},
             {"$sort": {"time": -1, "inserted": -1, "_id": -1}},
             {"$skip": offset},
-            {"$limit": 101},
+            {"$limit": ARTICLE_PAGE_SIZE + 1},
         ]))
-        return {"articles": [{**article_meta(r), "read": self.read_state.is_read(by_id.get(r["_id"], {}), states)} for r in rows[:100]], "more": len(rows) > 100}
+        return {"articles": [{**article_meta(r), "read": self.read_state.is_read(by_id.get(r["_id"], {}), states)} for r in rows[:ARTICLE_PAGE_SIZE]], "more": len(rows) > ARTICLE_PAGE_SIZE}
 
     def detail(self, identifier):
         if not ObjectId.is_valid(identifier):

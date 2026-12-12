@@ -55,7 +55,27 @@ class DashboardTest(unittest.TestCase):
         self.assertNotIn("cooked", stages[1]["$project"])
         self.assertEqual(list(stages[2]), ["$sort"])
         self.assertEqual(stages[3], {"$skip": 0})
-        self.assertEqual(stages[4], {"$limit": 101})
+        self.assertEqual(stages[4], {"$limit": 501})
+
+    def test_article_page_size_500(self):
+        self.db.articles.update_one({"_id": self.id}, {"$set": {
+            "read_seq": {"BBC": 1, "Slashdot": 1}}})
+        self.db.articles.insert_many([
+            {"title": f"Article {n}", "sources": ["BBC"],
+             "time": datetime.now(timezone.utc), "download": {"status": "succeeded"},
+             "read_seq": {"BBC": n + 2}}
+            for n in range(501)])
+        # Hide one row in unread-only mode; both modes must paginate at 500.
+        self.data.read_state.set("BBC", 502, True)
+        for view_read, remaining in ((False, 1), (True, 2)):
+            first = self.data.list(["BBC"], 0, view_read=view_read)
+            second = self.data.list(["BBC"], 500, view_read=view_read)
+            self.assertEqual(len(first["articles"]), 500)
+            self.assertTrue(first["more"])
+            self.assertEqual(len(second["articles"]), remaining)
+            self.assertFalse(second["more"])
+            self.assertTrue({r["id"] for r in first["articles"]}.isdisjoint(
+                r["id"] for r in second["articles"]))
 
     def test_detail_and_legacy(self):
         row = self.data.detail(str(self.id))
