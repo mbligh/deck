@@ -21,7 +21,8 @@ function dateLabel(value) {
     return Number.isNaN(date.valueOf()) ? "" : date.toLocaleString([], {
         month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit"});
 }
-function metadata(a) { return [a.sources.join(", "), dateLabel(a.date)].filter(Boolean).join(" · "); }
+let sourceLabels = new Map();
+function metadata(a) { return [a.sources.map(name => sourceLabels.get(name) || name).join(", "), dateLabel(a.date)].filter(Boolean).join(" · "); }
 let filter = [], offset = 0, listVersion = 0, detailVersion = 0;
 let selectedSource, selectedItem;
 let loadingList = false, crossingFeed = false;
@@ -88,10 +89,11 @@ function showSourceMenu(e, name, currentSection, folderNames = null) {
     closeSourceMenu();
     const menu = element('div', null, 'source-menu');
     sourceMenu = menu;
-    async function change(action, section) {
+    const label = folderNames ? name : sourceLabels.get(name) || name;
+    async function change(action, section, newName) {
         closeSourceMenu();
         try {
-            const response = await fetch('/api/source-action', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, action, section})});
+            const response = await fetch('/api/source-action', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, action, section, new_name: newName})});
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || 'HTTP ' + response.status);
             await loadSources(null, true);
@@ -99,10 +101,17 @@ function showSourceMenu(e, name, currentSection, folderNames = null) {
     }
     const mark = element("button", "Mark all read");
     mark.onclick = async () => {
-        if (!window.confirm("Mark all articles in " + name + " as read?")) return;
+        if (!window.confirm("Mark all articles in " + label + " as read?")) return;
         try { await markSourcesRead(folderNames || [name]); } catch (_) {}
     };
     menu.append(mark);
+    const rename = element("button", "Rename…");
+    rename.onclick = () => {
+        const value = window.prompt(folderNames ? "New folder name:" : "New source name:", label);
+        if (value !== null && value.trim() && value.trim() !== label)
+            return change(folderNames ? "rename-folder" : "rename", undefined, value.trim());
+    };
+    menu.append(rename);
     if (!folderNames) {
     menu.append(element('div', 'Move to section', 'meta'));
     for (const section of sections.filter(s => s !== currentSection)) {
@@ -115,7 +124,7 @@ function showSourceMenu(e, name, currentSection, folderNames = null) {
     menu.append(create);
     }
     const del = element('button', folderNames ? 'Delete folder' : 'Delete feed');
-    del.onclick = () => { if (window.confirm(folderNames ? 'Delete folder ' + name + ' and all its feeds? Downloaded articles will be kept.' : 'Remove subscription to ' + name + '? Downloaded articles will be kept.')) change(folderNames ? 'delete-folder' : 'delete'); };
+    del.onclick = () => { if (window.confirm(folderNames ? 'Delete folder ' + label + ' and all its feeds? Downloaded articles will be kept.' : 'Remove subscription to ' + label + '? Downloaded articles will be kept.')) change(folderNames ? 'delete-folder' : 'delete'); };
     menu.append(del);
     document.body.append(menu);
     menu.style.left = Math.max(0, Math.min(e.clientX, innerWidth - menu.offsetWidth)) + 'px';
@@ -289,6 +298,7 @@ async function loadSources(selectName = null, reload = false) {
     try {
         const data = await api("/api/sources");
         sections = data.sections;
+        sourceLabels = new Map(data.groups.flatMap(g => g.sources.map(s => [s.name, s.label || s.name])));
         const all = sourceButton("All articles", data.total, []);
         const control = sources.querySelector(".add-source") || addSourceControl();
         const previous = [...filter];
@@ -306,7 +316,7 @@ async function loadSources(selectName = null, reload = false) {
             folder.append(groupButton);
             if (!selectName && JSON.stringify(groupButton.sourceNames) === JSON.stringify(previous)) preferred = groupButton;
             for (const s of group.sources) {
-                const b = sourceButton(s.name, s.count, [s.name]);
+                const b = sourceButton(s.label || s.name, s.count, [s.name]);
                 b.dataset.feed = "";
                 b.oncontextmenu = e => showSourceMenu(e, s.name, group.name);
                 folder.append(b);

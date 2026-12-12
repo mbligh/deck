@@ -421,5 +421,7 @@ def configured_sources(db):
         source = SOURCE_TYPES[row["format"]](row["_id"], row["urls"],
                                              time_enabled=row.get("time_enabled", True))
         source.section = row.get("section", "Other sources")
+        # Keep the identifier stable for article memberships and read state.
+        source.display_name = row.get("display_name") or source.name
         result.append(source)
     return result

@@ -115,17 +115,37 @@ class DashboardData:
                         counts[name] = counts.get(name, 0) + 1
         groups = {}
         for source in deck.configured_sources(self.db):
-            groups.setdefault(source.section, []).append({"name": source.name, "count": counts.get(source.name, 0)})
+            groups.setdefault(source.section, []).append({"name": source.name,
+                "label": source.display_name, "count": counts.get(source.name, 0)})
         order = sorted(groups, key=lambda name: (DEFAULT_SECTIONS.index(name) if name in DEFAULT_SECTIONS else len(DEFAULT_SECTIONS), name.casefold()))
         return {"total": unread,
                 "groups": [{"name": name, "sources": groups[name]} for name in order],
                 "sections": list(dict.fromkeys([*DEFAULT_SECTIONS, *order]))}
 
-    def change_source(self, name, action, section=None):
+    def change_source(self, name, action, section=None, new_name=None):
         if not isinstance(name, str) or not name:
             raise ValueError("Invalid source name")
         with self.job_lock:
-            if action == "delete-folder":
+            if action in ("rename", "rename-folder"):
+                if (not isinstance(new_name, str) or not new_name.strip() or len(new_name.strip()) > 100
+                        or any(ord(c) < 32 or ord(c) == 127 for c in new_name)):
+                    raise ValueError("Invalid new name")
+                new_name = new_name.strip()
+                configured = deck.configured_sources(self.db)
+                if action == "rename":
+                    if any(s.name != name and new_name.casefold() in
+                           (s.name.casefold(), s.display_name.casefold()) for s in configured):
+                        raise ValueError("Source name already exists")
+                    # A rename only changes the label, never the subscription ID.
+                    found = self.db.subscriptions.update_one({"_id": name},
+                        {"$set": {"display_name": new_name}}).matched_count
+                else:
+                    if any(s.section != name and s.section.casefold() == new_name.casefold()
+                           for s in configured):
+                        raise ValueError("Folder name already exists")
+                    found = self.db.subscriptions.update_many({"section": name},
+                        {"$set": {"section": new_name}}).matched_count
+            elif action == "delete-folder":
                 members = [r["_id"] for r in self.db.subscriptions.find({"section": name}, {"_id": 1})]
                 if any(self.jobs.get(n, {}).get("status") in ("indexing", "downloading") for n in members):
                     raise ValueError("Wait for current imports to finish before deleting this folder")
@@ -156,8 +176,8 @@ class DashboardData:
             if source.section not in folders:
                 folders[source.section] = ET.SubElement(body, "outline", text=source.section, title=source.section)
             for url in source.urls:
-                ET.SubElement(folders[source.section], "outline", text=source.name,
-                              title=source.name, type="rss", xmlUrl=url)
+                ET.SubElement(folders[source.section], "outline", text=source.display_name,
+                              title=source.display_name, type="rss", xmlUrl=url)
         return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
     def import_opml(self, xml):
@@ -175,7 +195,8 @@ class DashboardData:
         added = duplicates = invalid = 0
         with self.job_lock:
             existing = deck.configured_sources(self.db)
-            names = {source.name.casefold() for source in existing}
+            names = {name.casefold() for source in existing
+                     for name in (source.name, source.display_name)}
             urls = {pipeline.normalize_url(url) for source in existing for url in source.urls}
             self.db.subscriptions.create_index("urls", unique=True)
             # Iterative traversal avoids recursion limits on nested folders.
@@ -229,7 +250,7 @@ class DashboardData:
         source = deck.SourceRSS(name, [url])
         with self.job_lock:
             configured = deck.configured_sources(self.db)
-            if any(s.name.casefold() == name.casefold() or
+            if any(name.casefold() in (s.name.casefold(), s.display_name.casefold()) or
                    any(pipeline.normalize_url(u) == url for u in s.urls) for s in configured):
                 raise ValueError("Source name or URL already exists")
             self.db.subscriptions.create_index("urls", unique=True)
@@ -364,7 +385,7 @@ def make_handler(data):
                 if self.path == "/api/opml":
                     return self.json(200, data.import_opml(body.get("xml")))
                 if self.path == "/api/source-action":
-                    return self.json(200, data.change_source(body.get("name"), body.get("action"), body.get("section")))
+                    return self.json(200, data.change_source(body.get("name"), body.get("action"), body.get("section"), body.get("new_name")))
                 return self.json(202, data.add_source(body.get("name", ""), body.get("url")))
             except (ValueError, UnicodeError) as exc:
                 return self.json(400, {"error": str(exc)})

@@ -142,6 +142,17 @@ class DashboardTest(unittest.TestCase):
                 with urlopen(req) as response:
                     self.assertEqual(response.status, 200)
                 self.assertEqual(self.db.subscriptions.find_one({"_id": "BBC"})["section"], "Custom")
+                req = Request(base + "/api/source-action", data=json.dumps({"name": "BBC", "action": "rename", "new_name": "BBC News"}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
+                with urlopen(req) as response:
+                    self.assertEqual(response.status, 200)
+                req = Request(base + "/api/source-action", data=json.dumps({"name": "Custom", "action": "rename-folder", "new_name": "World"}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
+                with urlopen(req) as response:
+                    self.assertEqual(response.status, 200)
+                self.assertEqual(self.db.subscriptions.find_one({"_id": "BBC"})["section"], "World")
+                with urlopen(base + "/api/sources") as response:
+                    groups = json.load(response)["groups"]
+                    self.assertIn({"name": "BBC", "label": "BBC News", "count": 1},
+                                  next(g["sources"] for g in groups if g["name"] == "World"))
                 with urlopen(base + "/api/opml") as response:
                     self.assertIn("attachment", response.headers["Content-Disposition"])
                     self.assertIn(b"xmlUrl", response.read())
@@ -234,6 +245,61 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(self.data.sources()["total"], 1)
         self.assertIsNotNone(self.data.detail(str(self.id)))
         self.assertFalse(self.db.subscriptions.find_one({"_id": "BBC"}))
+
+    def test_rename_source_preserves_identity_and_read_state(self):
+        import deck
+        import xml.etree.ElementTree as ET
+        self.data.change_read({"id": str(self.id), "read": True})
+        article = self.db.articles.find_one({"_id": self.id})
+        read_state = list(self.db.read_state.find())
+        counters = list(self.db.read_counters.find())
+        subscription = self.db.subscriptions.find_one({"_id": "BBC"})
+        self.data.jobs["BBC"] = {"status": "downloading"}
+
+        self.data.change_source("BBC", "rename", new_name=" BBC News.com ")
+        self.assertEqual(self.db.subscriptions.find_one({"_id": "BBC"}),
+                         {**subscription, "display_name": "BBC News.com"})
+        source = next(s for s in deck.configured_sources(self.db) if s.name == "BBC")
+        self.assertEqual(source.display_name, "BBC News.com")
+        self.assertEqual(self.db.articles.find_one({"_id": self.id}), article)
+        self.assertEqual(list(self.db.read_state.find()), read_state)
+        self.assertEqual(list(self.db.read_counters.find()), counters)
+        self.assertEqual(self.data.jobs["BBC"], {"status": "downloading"})
+        self.assertEqual(self.data.list(["BBC"], 0, view_read=False)["articles"], [])
+        self.assertTrue(self.data.list(["BBC"], 0, view_read=True)["articles"][0]["read"])
+        entry = next(s for g in self.data.sources()["groups"] for s in g["sources"]
+                     if s["name"] == "BBC")
+        self.assertEqual(entry, {"name": "BBC", "label": "BBC News.com", "count": 0})
+        outline = next(n for n in ET.fromstring(self.data.export_opml()).iter("outline")
+                       if n.get("xmlUrl") == "https://bbc.example/rss")
+        self.assertEqual(outline.get("text"), "BBC News.com")
+        for invalid in ("", "   ", "Slashdot", "slashdot", "a\nb", "x" * 101):
+            with self.assertRaises(ValueError):
+                self.data.change_source("BBC", "rename", new_name=invalid)
+        with self.assertRaises(ValueError):
+            self.data.change_source("Slashdot", "rename", new_name="bbc news.com")
+        with self.assertRaises(ValueError):
+            self.data.change_source("missing", "rename", new_name="New")
+        self.assertEqual(self.db.subscriptions.find_one({"_id": "BBC"})["display_name"],
+                         "BBC News.com")
+
+    def test_rename_folder_preserves_membership(self):
+        self.db.subscriptions.insert_one({"_id": "Other news", "format": "RSS",
+            "urls": ["https://example.org/news"], "section": "News"})
+        self.data.change_read({"id": str(self.id), "read": True})
+        article = self.db.articles.find_one({"_id": self.id})
+        state = list(self.db.read_state.find())
+        for invalid in ("technology", "", "x" * 101):
+            with self.assertRaises(ValueError):
+                self.data.change_source("News", "rename-folder", new_name=invalid)
+        self.data.change_source("News", "rename-folder", new_name="Current affairs")
+        groups = {g["name"]: g["sources"] for g in self.data.sources()["groups"]}
+        self.assertNotIn("News", groups)
+        self.assertEqual({s["name"] for s in groups["Current affairs"]}, {"BBC", "Other news"})
+        self.assertEqual({s["name"] for s in groups["Technology"]}, {"Slashdot"})
+        self.assertEqual(self.db.articles.find_one({"_id": self.id}), article)
+        self.assertEqual(list(self.db.read_state.find()), state)
+        self.assertTrue(self.data.detail(str(self.id))["read"])
 
     def test_source_import_job(self):
         from unittest.mock import patch
