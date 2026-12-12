@@ -47,10 +47,10 @@ class ReadState:
         for row in rows:
             seqs = row.setdefault("read_seq", {})
             for name in set(row.get("sources", [])):
-                if name not in seqs:
+                if str(name) not in seqs:
                     missing.setdefault(name, []).append(row)
         for name, pending in missing.items():
-            field = "read_seq." + name
+            field = "read_seq." + str(name)
             for start in range(0, len(pending), 250):
                 batch = pending[start:start + 250]
                 end = self.db.read_counters.find_one_and_update(
@@ -58,7 +58,7 @@ class ReadState:
                     upsert=True, return_document=ReturnDocument.AFTER)["next"]
                 branches = []
                 for n, row in enumerate(batch, end - len(batch) + 1):
-                    row["read_seq"][name] = n
+                    row["read_seq"][str(name)] = n
                     branches.append({"case": {"$eq": ["$_id", row["_id"]]}, "then": n})
                 result = self.db.articles.update_many(
                     {"_id": {"$in": [row["_id"] for row in batch]}, field: {"$exists": False}},
@@ -72,7 +72,7 @@ class ReadState:
         return rows, self.states()
 
     def states(self):
-        return {r["source"]: r for r in self.db.read_state.find({"user": self.user})}
+        return {str(r["source"]): r for r in self.db.read_state.find({"user": self.user})}
 
     @staticmethod
     def is_read(row, states):
@@ -88,6 +88,7 @@ class ReadState:
         maxima = {}
         for row in rows:
             for name, seq in row.get("read_seq", {}).items():
+                name = int(name)
                 if not names or name in names:
                     maxima[name] = max(seq, maxima.get(name, 0))
         for name, seq in maxima.items():
@@ -96,3 +97,4 @@ class ReadState:
             through = max(seq, old.get("read_through", 0))
             ranges = [[max(lo, through + 1), hi] for lo, hi in old.get("read_ranges", []) if hi > through]
             self.db.read_state.update_one(key, {"$set": {"user": self.user, "source": name, "read_through": through, "read_ranges": ranges}}, upsert=True)
+

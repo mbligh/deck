@@ -36,10 +36,11 @@ def main(command, argv=None):
                     print(f"INDEX FAILED {source.name}: {type(exc).__name__}: {exc}" if isinstance(exc, RuntimeError) else f"INDEX FAILED {source.name}: {type(exc).__name__}", file=sys.stderr)
                     failed = True
         if command in ("download", "run"):
-            active = selected or [source.name for source in configured]
+            active = [source.id for source in configured if not selected or source.name in selected]
             count = pipeline.download(db, active, dry_run=args.dry_run, limit=args.limit, policy=policy) if active else 0
             print(f"Download attempts: {count}")
         return int(failed)
     except Exception as exc:
-        print(f"Deck {command} failed: {type(exc).__name__}", file=sys.stderr)
+        print(f"Deck {command} failed: {type(exc).__name__}: {exc}" if isinstance(exc, RuntimeError) else f"Deck {command} failed: {type(exc).__name__}", file=sys.stderr)
         return 1
+

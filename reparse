@@ -24,10 +24,11 @@ def main(argv=None):
     try:
         db = deck.get_database()
         db.command("ping")
-        if set(sources) - {source.name for source in deck.configured_sources(db)}:
+        configured = {source.name: source.id for source in deck.configured_sources(db)}
+        if set(sources) - configured.keys():
             parser.error("Unknown source")
         operation = pipeline.compact_raw_html if args.compact_only else pipeline.reparse
-        counts = operation(db, sources, dry_run=args.dry_run, limit=args.limit)
+        counts = operation(db, [configured[n] for n in sources], dry_run=args.dry_run, limit=args.limit)
         print(("Compact: " if args.compact_only else "Reparse: ") + ", ".join(f"{k}={v}" for k, v in counts.items()))
         return int(bool(counts["failed"] or counts["changed"]))
     except Exception as exc:
@@ -37,4 +38,5 @@ def main(argv=None):
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
 

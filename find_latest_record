@@ -2,5 +2,6 @@
 import sys
 import deck
 
-source = deck.source_lookup[sys.argv[1]]
+source = {s.name: s for s in deck.configured_sources(deck.get_database())}[sys.argv[1]]
 print(source.find_latest_record())
+

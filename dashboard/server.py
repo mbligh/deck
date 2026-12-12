@@ -15,6 +15,7 @@ from bson import ObjectId
 from bs4 import BeautifulSoup, NavigableString, Tag, Comment
 from pymongo.errors import PyMongoError, DuplicateKeyError
 import deck
+import catalog
 import pipeline
 from dashboard.read_state import ReadState
 from dashboard.discovery import discover
@@ -26,7 +27,7 @@ ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/cs
 PROJECTION = {k: 1 for k in ("title", "summary", "sources", "url", "time", "inserted")}
 VISIBLE_ARTICLES = {"download.status": "succeeded"}
 ARTICLE_PAGE_SIZE = 500
-DEFAULT_SECTIONS = ("News", "Technology", "Other", "Other sources")
+DEFAULT_SECTIONS = catalog.DEFAULT_FOLDERS
 TAGS = set("p h1 h2 h3 h4 h5 h6 blockquote pre code ul ol li dl dt dd strong b em i u s br hr a img figure figcaption table caption thead tbody tfoot tr th td sub sup div span".split())
 DROP = set("script style iframe object embed svg math form input button select textarea template noscript video audio".split())
 VOID = {"img", "br", "hr"}
@@ -96,6 +97,7 @@ def article_meta(row):
 
 class DashboardData:
     def __init__(self, db):
+        catalog.require_ready(db)
         self.db = db
         self.articles = db.articles
         self.jobs = {}
@@ -113,57 +115,58 @@ class DashboardData:
                     unread += 1
                     for name in set(row.get("sources", [])):
                         counts[name] = counts.get(name, 0) + 1
-        groups = {}
+        folders = list(self.db.folders.find())
+        groups = {r["_id"]: {"id": r["_id"], "name": r["name"], "sources": []} for r in folders}
         for source in deck.configured_sources(self.db):
-            groups.setdefault(source.section, []).append({"name": source.name,
-                "label": source.display_name, "count": counts.get(source.name, 0)})
-        order = sorted(groups, key=lambda name: (DEFAULT_SECTIONS.index(name) if name in DEFAULT_SECTIONS else len(DEFAULT_SECTIONS), name.casefold()))
-        return {"total": unread,
-                "groups": [{"name": name, "sources": groups[name]} for name in order],
-                "sections": list(dict.fromkeys([*DEFAULT_SECTIONS, *order]))}
+            groups[source.folder_id]["sources"].append({"id": source.id, "name": source.name,
+                                                        "count": counts.get(source.id, 0)})
+        order = sorted(groups.values(), key=lambda g: (
+            DEFAULT_SECTIONS.index(g["name"]) if g["name"] in DEFAULT_SECTIONS else len(DEFAULT_SECTIONS),
+            g["name"].casefold()))
+        return {"total": unread, "groups": order,
+                "sections": [g["name"] for g in order],
+                "source_names": catalog.source_names(self.db)}
 
-    def change_source(self, name, action, section=None, new_name=None):
-        if not isinstance(name, str) or not name:
-            raise ValueError("Invalid source name")
+    def change_source(self, identifier, action, section=None, new_name=None):
+        if type(identifier) is not int or identifier < 1:
+            raise ValueError("Invalid source or folder ID")
         with self.job_lock:
             if action in ("rename", "rename-folder"):
-                if (not isinstance(new_name, str) or not new_name.strip() or len(new_name.strip()) > 100
-                        or any(ord(c) < 32 or ord(c) == 127 for c in new_name)):
-                    raise ValueError("Invalid new name")
-                new_name = new_name.strip()
-                configured = deck.configured_sources(self.db)
-                if action == "rename":
-                    if any(s.name != name and new_name.casefold() in
-                           (s.name.casefold(), s.display_name.casefold()) for s in configured):
-                        raise ValueError("Source name already exists")
-                    # A rename only changes the label, never the subscription ID.
-                    found = self.db.subscriptions.update_one({"_id": name},
-                        {"$set": {"display_name": new_name}}).matched_count
+                new_name = catalog.validate_name(new_name)
+                collection = self.db.subscriptions if action == "rename" else self.db.folders
+                if collection.find_one({"name_key": new_name.casefold(), "_id": {"$ne": identifier}}):
+                    raise ValueError("Name already exists")
+                try:
+                    found = collection.update_one({"_id": identifier},
+                        {"$set": {"name": new_name, "name_key": new_name.casefold()}}).matched_count
+                except DuplicateKeyError:
+                    raise ValueError("Name already exists") from None
+            elif action in ("delete", "delete-folder"):
+                if action == "delete-folder":
+                    if not self.db.folders.find_one({"_id": identifier}):
+                        raise ValueError("Folder not found")
+                    members = list(self.db.subscriptions.find({"folder_id": identifier}))
                 else:
-                    if any(s.section != name and s.section.casefold() == new_name.casefold()
-                           for s in configured):
-                        raise ValueError("Folder name already exists")
-                    found = self.db.subscriptions.update_many({"section": name},
-                        {"$set": {"section": new_name}}).matched_count
-            elif action == "delete-folder":
-                members = [r["_id"] for r in self.db.subscriptions.find({"section": name}, {"_id": 1})]
-                if any(self.jobs.get(n, {}).get("status") in ("indexing", "downloading") for n in members):
-                    raise ValueError("Wait for current imports to finish before deleting this folder")
-                found = self.db.subscriptions.delete_many({"section": name, "_id": {"$in": members}}).deleted_count
-            elif action == "delete":
-                if self.jobs.get(name, {}).get("status") in ("indexing", "downloading"):
-                    raise ValueError("Wait for the current import to finish before deleting")
-                result = self.db.subscriptions.delete_one({"_id": name})
-                found = result.deleted_count
+                    members = list(self.db.subscriptions.find({"_id": identifier}))
+                if any(self.jobs.get(r["_id"], {}).get("status") in ("indexing", "downloading") for r in members):
+                    raise ValueError("Wait for current imports to finish before deleting")
+                # Keep the historical label for articles from deleted feeds.
+                for row in members:
+                    self.db.retired_sources.replace_one({"_id": row["_id"]},
+                        {"_id": row["_id"], "name": row["name"]}, upsert=True)
+                    self.db.subscriptions.delete_one({"_id": row["_id"]})
+                found = (self.db.folders.delete_one({"_id": identifier}).deleted_count
+                         if action == "delete-folder" else len(members))
             elif action == "move":
-                if not isinstance(section, str) or not section.strip() or len(section) > 100 or any(ord(c) < 32 for c in section):
-                    raise ValueError("Invalid section name")
-                found = self.db.subscriptions.update_one({"_id": name}, {"$set": {"section": section.strip()}}).matched_count
+                if not self.db.subscriptions.find_one({"_id": identifier}):
+                    raise ValueError("Source not found")
+                found = self.db.subscriptions.update_one({"_id": identifier},
+                    {"$set": {"folder_id": catalog.folder_id(self.db, section)}}).matched_count
             else:
                 raise ValueError("Invalid source action")
             if not found:
                 raise ValueError("Source not found")
-        return {"name": name}
+        return {"id": identifier}
 
     def export_opml(self):
         root = ET.Element("opml", version="2.0")
@@ -176,8 +179,8 @@ class DashboardData:
             if source.section not in folders:
                 folders[source.section] = ET.SubElement(body, "outline", text=source.section, title=source.section)
             for url in source.urls:
-                ET.SubElement(folders[source.section], "outline", text=source.display_name,
-                              title=source.display_name, type="rss", xmlUrl=url)
+                ET.SubElement(folders[source.section], "outline", text=source.name,
+                              title=source.name, type="rss", xmlUrl=url)
         return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
     def import_opml(self, xml):
@@ -195,10 +198,9 @@ class DashboardData:
         added = duplicates = invalid = 0
         with self.job_lock:
             existing = deck.configured_sources(self.db)
-            names = {name.casefold() for source in existing
-                     for name in (source.name, source.display_name)}
+            names = {source.name.casefold() for source in existing}
             urls = {pipeline.normalize_url(url) for source in existing for url in source.urls}
-            self.db.subscriptions.create_index("urls", unique=True)
+            catalog.ensure_indexes(self.db)
             # Iterative traversal avoids recursion limits on nested folders.
             stack = [(node, "") for node in reversed(list(body))]
             while stack:
@@ -222,14 +224,14 @@ class DashboardData:
                 if url in urls:
                     duplicates += 1
                     continue
-                base = re.sub(r'[/\."$\x00-\x1f]', " ", label or urlsplit(url).hostname).strip()[:90] or "RSS feed"
+                base = re.sub(r'[\x00-\x1f\x7f]', " ", label or urlsplit(url).hostname).strip()[:90] or "RSS feed"
                 name, suffix = base, 2
-                while name.casefold() in names or name in ("sources", "users"):
+                while name.casefold() in names:
                     name = f"{base} ({suffix})"
                     suffix += 1
                 try:
-                    self.db.subscriptions.insert_one({"_id": name, "format": "RSS", "urls": [url],
-                        "section": section or "Other sources", "time_enabled": True})
+                    catalog.insert_source(self.db, name, [url], section or "Other sources",
+                                          format="RSS", time_enabled=True, **({"rss_filter": "digg"} if name == "Digg" else {}))
                 except DuplicateKeyError:
                     duplicates += 1
                     continue
@@ -250,40 +252,42 @@ class DashboardData:
         source = deck.SourceRSS(name, [url])
         with self.job_lock:
             configured = deck.configured_sources(self.db)
-            if any(name.casefold() in (s.name.casefold(), s.display_name.casefold()) or
+            if any(name.casefold() == s.name.casefold() or
                    any(pipeline.normalize_url(u) == url for u in s.urls) for s in configured):
                 raise ValueError("Source name or URL already exists")
-            self.db.subscriptions.create_index("urls", unique=True)
+            catalog.ensure_indexes(self.db)
             try:
-                self.db.subscriptions.insert_one({"_id": name, "urls": [url], "format": "RSS", "section": "Other sources", "time_enabled": True})
+                identifier = catalog.insert_source(self.db, name, [url], "Other sources", format="RSS", time_enabled=True,
+                                                   **({"rss_filter": "digg"} if name == "Digg" else {}))
+                source.id = identifier
             except DuplicateKeyError:
                 raise ValueError("Source name or URL already exists") from None
-            self.jobs[name] = {"status": "indexing"}
+            self.jobs[identifier] = {"status": "indexing"}
         def work():
             try:
                 indexed = source.update(db=self.db)
                 with self.job_lock:
-                    self.jobs[name] = {"status": "downloading", "indexed": indexed}
-                attempts = pipeline.download(self.db, [name], limit=100)
+                    self.jobs[identifier] = {"status": "downloading", "indexed": indexed}
+                attempts = pipeline.download(self.db, [identifier], limit=100)
                 with self.job_lock:
-                    self.jobs[name] = {"status": "complete", "indexed": indexed, "attempts": attempts}
+                    self.jobs[identifier] = {"status": "complete", "indexed": indexed, "attempts": attempts}
             except Exception as exc:
                 print("RSS import failed:", name, type(exc).__name__, file=sys.stderr)
                 with self.job_lock:
-                    self.jobs[name] = {"status": "failed", "error": "Import failed; source saved for scheduled retry"}
+                    self.jobs[identifier] = {"status": "failed", "error": "Import failed; source saved for scheduled retry"}
         threading.Thread(target=work, daemon=True).start()
-        return {"name": name, "status": "indexing"}
+        return {"id": identifier, "name": name, "status": "indexing"}
 
-    def source_job(self, name):
+    def source_job(self, identifier):
         with self.job_lock:
-            return dict(self.jobs.get(name, {"status": "unknown"}))
+            return dict(self.jobs.get(identifier, {"status": "unknown"}))
 
     def change_read(self, body):
         with self.read_lock:
             rows, states = self.read_state.snapshot()
             if body.get("action") == "all":
                 names = body.get("sources", [])
-                if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                if not isinstance(names, list) or not all(type(n) is int and n > 0 for n in names):
                     raise ValueError("Invalid sources")
                 self.read_state.mark_all(rows, set(names))
             else:
@@ -295,7 +299,7 @@ class DashboardData:
                 if row is None:
                     raise ValueError("Article not found")
                 for name, seq in row.get("read_seq", {}).items():
-                    self.read_state.set(name, seq, read)
+                    self.read_state.set(int(name), seq, read)
             return self.sources()
 
     def list(self, sources, offset, view_read=False):
@@ -332,7 +336,7 @@ class DashboardData:
             return None
         result = article_meta(row)
         with self.read_lock:
-            if not set(row.get("sources", [])).issubset(row.get("read_seq", {})):
+            if not {str(n) for n in row.get("sources", [])}.issubset(row.get("read_seq", {})):
                 snapshot, states = self.read_state.snapshot()
                 row["read_seq"] = next((r.get("read_seq", {}) for r in snapshot if r["_id"] == row["_id"]), {})
             else:
@@ -385,7 +389,7 @@ def make_handler(data):
                 if self.path == "/api/opml":
                     return self.json(200, data.import_opml(body.get("xml")))
                 if self.path == "/api/source-action":
-                    return self.json(200, data.change_source(body.get("name"), body.get("action"), body.get("section"), body.get("new_name")))
+                    return self.json(200, data.change_source(body.get("id"), body.get("action"), body.get("section"), body.get("new_name")))
                 return self.json(202, data.add_source(body.get("name", ""), body.get("url")))
             except (ValueError, UnicodeError) as exc:
                 return self.json(400, {"error": str(exc)})
@@ -403,13 +407,13 @@ def make_handler(data):
                 if url.path == "/api/sources":
                     return self.json(200, data.sources())
                 if url.path == "/api/source-job":
-                    return self.json(200, data.source_job(parse_qs(url.query).get("name", [""])[0]))
+                    return self.json(200, data.source_job(int(parse_qs(url.query).get("id", ["0"])[0])))
                 if url.path == "/api/articles":
                     params = parse_qs(url.query, max_num_fields=100)
                     offset = int(params.get("offset", ["0"])[0])
                     if not 0 <= offset <= 100000:
                         raise ValueError("Invalid offset")
-                    return self.json(200, data.list(params.get("source", []), offset, params.get("view_read", ["0"])[0] == "1"))
+                    return self.json(200, data.list([int(n) for n in params.get("source", [])], offset, params.get("view_read", ["0"])[0] == "1"))
                 if url.path.startswith("/api/articles/"):
                     result = data.detail(url.path.rsplit("/", 1)[1])
                     if result is not None:
@@ -440,7 +444,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         return 0
     except (RuntimeError, OSError, PyMongoError) as exc:
-        print(f"Deck dashboard: {type(exc).__name__}", file=sys.stderr)
+        print(f"Deck dashboard: {exc}" if isinstance(exc, RuntimeError) else f"Deck dashboard: {type(exc).__name__}", file=sys.stderr)
         return 1
     return 0
 

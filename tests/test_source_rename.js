@@ -33,10 +33,10 @@ function setup() {
     });
     const js = fs.readFileSync(path.join(__dirname, "../dashboard/static/app.js"), "utf8");
     vm.runInContext(js.replace(/\bloadSources\(\);\s*$/, ""), context);
-    vm.runInContext('loadSources = async (...args) => reloads.push(args); sourceLabels.set("BBC", "BBC News");', context);
+    vm.runInContext('loadSources = async (...args) => reloads.push(args); sourceLabels.set(1, "BBC News");', context);
     function open(folder) {
         vm.runInContext('showSourceMenu({preventDefault(){}, clientX: 20, clientY: 20}, ' +
-            (folder ? '"News", null, ["BBC", "Other"]' : '"BBC", "News"') + ')', context);
+            (folder ? '3, null, [1, 2], "News"' : '1, "News"') + ')', context);
         return menus.at(-1).children.find(el => el.textContent === "Rename…");
     }
     return {context, open, requests, prompts, alerts, reloads, answer: value => answer = value};
@@ -46,16 +46,16 @@ test("source rename posts stable ID, prompts with display name, and reloads", as
     const ui = setup();
     await ui.open(false).onclick();
     assert.deepEqual(ui.prompts, [["New source name:", "BBC News"]]);
-    assert.deepEqual(ui.requests, [["/api/source-action", {name: "BBC", action: "rename", new_name: "Renamed"}]]);
+    assert.deepEqual(ui.requests, [["/api/source-action", {id: 1, action: "rename", new_name: "Renamed"}]]);
     assert.equal(ui.reloads.length, 1);
-    assert.equal(vm.runInContext('metadata({sources: ["BBC", "Slashdot"]})', ui.context), "BBC News, Slashdot");
+    assert.equal(vm.runInContext('metadata({sources: [1, 2]})', ui.context), "BBC News, 2");
     assert.deepEqual(ui.alerts, []);
 });
 
 test("folder rename posts folder action; cancelling changes nothing", async () => {
     const ui = setup();
     await ui.open(true).onclick();
-    assert.deepEqual(ui.requests, [["/api/source-action", {name: "News", action: "rename-folder", new_name: "Renamed"}]]);
+    assert.deepEqual(ui.requests, [["/api/source-action", {id: 3, action: "rename-folder", new_name: "Renamed"}]]);
     assert.deepEqual(ui.prompts, [["New folder name:", "News"]]);
     ui.answer(null);
     await ui.open(true).onclick();

@@ -7,6 +7,7 @@ from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 
 import mongomock
+import catalog
 from dashboard.server import DashboardData, make_handler, sanitize, safe_url
 
 
@@ -14,8 +15,10 @@ class DashboardTest(unittest.TestCase):
     def setUp(self):
         self.db = mongomock.MongoClient().deck
         self.db.subscriptions.insert_many([{"_id": "BBC", "format": "RSS", "urls": ["https://bbc.example/rss"], "section": "News"}, {"_id": "Slashdot", "format": "RSS", "urls": ["https://slashdot.example/rss"], "section": "Technology"}])
+        catalog.migrate(self.db, apply=True)
+        self.news = self.db.folders.find_one({"name": "News"})["_id"]
         self.id = self.db.articles.insert_one({
-            "title": "Example &amp; news", "sources": ["BBC", "Slashdot"],
+            "title": "Example &amp; news", "sources": [1, 2],
             "url": "https://example.org/news/a", "summary": "<p>Summary</p>",
             "time": datetime.now(timezone.utc), "raw_html": b"private",
             "download": {"status": "succeeded"},
@@ -25,8 +28,8 @@ class DashboardTest(unittest.TestCase):
 
     def test_sources_and_list(self):
         self.assertEqual(self.data.sources()["total"], 1)
-        self.assertEqual(len(self.data.list(["BBC", "Slashdot"], 0)["articles"]), 1)
-        self.assertEqual(self.data.list(["Bloomberg"], 0)["articles"], [])
+        self.assertEqual(len(self.data.list([1, 2], 0)["articles"]), 1)
+        self.assertEqual(self.data.list([999], 0)["articles"], [])
         row = self.data.list([], 0)["articles"][0]
         self.assertEqual(row["title"], "Example & news")
         self.assertNotIn("raw_html", row)
@@ -34,7 +37,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_pending_downloads_hidden(self):
         for status in ("pending", "retry", "downloading", "failed", None):
-            row = {"title": "Not ready", "sources": ["BBC"]}
+            row = {"title": "Not ready", "sources": [1]}
             if status:
                 row["download"] = {"status": status}
             identifier = self.db.articles.insert_one(row).inserted_id
@@ -43,12 +46,12 @@ class DashboardTest(unittest.TestCase):
         bbc = next(s for g in self.data.sources()["groups"] for s in g["sources"] if s["name"] == "BBC")
         self.assertEqual(bbc["count"], 1)
         self.assertEqual(len(self.data.list([], 0)["articles"]), 1)
-        self.assertEqual(len(self.data.list(["BBC"], 0)["articles"]), 1)
+        self.assertEqual(len(self.data.list([1], 0)["articles"]), 1)
 
     def test_list_projects_before_sort(self):
         from unittest.mock import patch
         with patch.object(self.data.articles, "aggregate", wraps=self.data.articles.aggregate) as aggregate:
-            self.data.list(["BBC"], 0)
+            self.data.list([1], 0)
         stages = aggregate.call_args.args[0]
         self.assertEqual(list(stages[1]), ["$project"])
         self.assertNotIn("raw_html", stages[1]["$project"])
@@ -59,17 +62,17 @@ class DashboardTest(unittest.TestCase):
 
     def test_article_page_size_500(self):
         self.db.articles.update_one({"_id": self.id}, {"$set": {
-            "read_seq": {"BBC": 1, "Slashdot": 1}}})
+            "read_seq": {"1": 1, "2": 1}}})
         self.db.articles.insert_many([
-            {"title": f"Article {n}", "sources": ["BBC"],
+            {"title": f"Article {n}", "sources": [1],
              "time": datetime.now(timezone.utc), "download": {"status": "succeeded"},
-             "read_seq": {"BBC": n + 2}}
+             "read_seq": {"1": n + 2}}
             for n in range(501)])
         # Hide one row in unread-only mode; both modes must paginate at 500.
-        self.data.read_state.set("BBC", 502, True)
+        self.data.read_state.set(1, 502, True)
         for view_read, remaining in ((False, 1), (True, 2)):
-            first = self.data.list(["BBC"], 0, view_read=view_read)
-            second = self.data.list(["BBC"], 500, view_read=view_read)
+            first = self.data.list([1], 0, view_read=view_read)
+            second = self.data.list([1], 500, view_read=view_read)
             self.assertEqual(len(first["articles"]), 500)
             self.assertTrue(first["more"])
             self.assertEqual(len(second["articles"]), remaining)
@@ -134,24 +137,24 @@ class DashboardTest(unittest.TestCase):
                     with urlopen(request) as response:
                         self.assertEqual(json.load(response), {"feeds": [], "warnings": []})
                     discover.assert_called_once_with("ifixit")
-                with urlopen(base + "/api/articles?source=BBC") as response:
+                with urlopen(base + "/api/articles?source=1") as response:
                     self.assertEqual(len(json.load(response)["articles"]), 1)
                 with urlopen(base + "/api/articles/" + str(self.id)) as response:
                     self.assertIn("Hello", json.load(response)["html"])
-                req = Request(base + "/api/source-action", data=json.dumps({"name": "BBC", "action": "move", "section": "Custom"}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
+                req = Request(base + "/api/source-action", data=json.dumps({"id": 1, "action": "move", "section": "Custom"}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
                 with urlopen(req) as response:
                     self.assertEqual(response.status, 200)
-                self.assertEqual(self.db.subscriptions.find_one({"_id": "BBC"})["section"], "Custom")
-                req = Request(base + "/api/source-action", data=json.dumps({"name": "BBC", "action": "rename", "new_name": "BBC News"}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
+                self.assertEqual(self.db.folders.find_one({"_id": self.db.subscriptions.find_one({"_id": 1})["folder_id"]})["name"], "Custom")
+                req = Request(base + "/api/source-action", data=json.dumps({"id": 1, "action": "rename", "new_name": "BBC News"}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
                 with urlopen(req) as response:
                     self.assertEqual(response.status, 200)
-                req = Request(base + "/api/source-action", data=json.dumps({"name": "Custom", "action": "rename-folder", "new_name": "World"}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
+                req = Request(base + "/api/source-action", data=json.dumps({"id": self.db.folders.find_one({"name": "Custom"})["_id"], "action": "rename-folder", "new_name": "World"}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
                 with urlopen(req) as response:
                     self.assertEqual(response.status, 200)
-                self.assertEqual(self.db.subscriptions.find_one({"_id": "BBC"})["section"], "World")
+                self.assertEqual(self.db.folders.find_one({"_id": self.db.subscriptions.find_one({"_id": 1})["folder_id"]})["name"], "World")
                 with urlopen(base + "/api/sources") as response:
                     groups = json.load(response)["groups"]
-                    self.assertIn({"name": "BBC", "label": "BBC News", "count": 1},
+                    self.assertIn({"id": 1, "name": "BBC News", "count": 1},
                                   next(g["sources"] for g in groups if g["name"] == "World"))
                 with urlopen(base + "/api/opml") as response:
                     self.assertIn("attachment", response.headers["Content-Disposition"])
@@ -162,9 +165,9 @@ class DashboardTest(unittest.TestCase):
                 req = Request(base + "/api/read", data=json.dumps({"id": str(self.id), "read": True}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
                 with urlopen(req) as response:
                     self.assertEqual(json.load(response)["total"], 0)
-                with urlopen(base + "/api/articles?source=BBC") as response:
+                with urlopen(base + "/api/articles?source=1") as response:
                     self.assertEqual(json.load(response)["articles"], [])
-                with urlopen(base + "/api/articles?source=BBC&view_read=1") as response:
+                with urlopen(base + "/api/articles?source=1&view_read=1") as response:
                     self.assertEqual(len(json.load(response)["articles"]), 1)
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base + "/api/articles?offset=-1")
@@ -193,9 +196,9 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(DashboardData(self.db).detail(str(self.id))["read"])
         self.data.change_read({"id": str(self.id), "read": False})
         self.assertEqual(self.data.sources()["total"], 1)
-        self.data.change_read({"action": "all", "sources": ["BBC"]})
+        self.data.change_read({"action": "all", "sources": [1]})
         self.assertTrue(self.data.detail(str(self.id))["read"])
-        late = self.db.articles.insert_one({"sources": ["BBC"], "time": datetime(2000, 1, 1), "download": {"status": "succeeded"}}).inserted_id
+        late = self.db.articles.insert_one({"sources": [1], "time": datetime(2000, 1, 1), "download": {"status": "succeeded"}}).inserted_id
         self.assertFalse(self.data.detail(str(late))["read"])
         self.assertEqual(self.data.sources()["total"], 1)
 
@@ -203,14 +206,14 @@ class DashboardTest(unittest.TestCase):
         self.data.change_read({"id": str(self.id), "read": True})
         self.assertEqual(self.data.list([], 0, view_read=False)["articles"], [])
         self.assertEqual(len(self.data.list([], 0, view_read=True)["articles"]), 1)
-        self.db.subscriptions.insert_one({"_id": "Other news", "format": "RSS", "urls": ["https://example.org/news"], "section": "News"})
-        self.data.jobs["Other news"] = {"status": "downloading"}
+        other = catalog.insert_source(self.db, "Other news", ["https://example.org/news"], "News", format="RSS")
+        self.data.jobs[other] = {"status": "downloading"}
         with self.assertRaises(ValueError):
-            self.data.change_source("News", "delete-folder")
+            self.data.change_source(self.news, "delete-folder")
         self.data.jobs.clear()
-        self.data.change_source("News", "delete-folder")
-        self.assertEqual(self.db.subscriptions.count_documents({"section": "News"}), 0)
-        self.assertIsNotNone(self.db.subscriptions.find_one({"_id": "Slashdot"}))
+        self.data.change_source(self.news, "delete-folder")
+        self.assertEqual(self.db.subscriptions.count_documents({"folder_id": self.news}), 0)
+        self.assertIsNotNone(self.db.subscriptions.find_one({"_id": 2}))
         self.assertIsNotNone(self.data.detail(str(self.id)))
 
     def test_read_ranges(self):
@@ -228,8 +231,8 @@ class DashboardTest(unittest.TestCase):
         xml = '<opml version="2.0"><body><outline text="Tech"><outline text="Nested"><outline text="Example" xmlUrl="https://example.org/feed"/><outline text="Example" xmlUrl="https://example.org/feed2"/><outline text="Duplicate" xmlUrl="https://example.org/feed?utm_source=x"/><outline text="Bad" xmlUrl="file:///etc/passwd"/></outline></outline></body></opml>'
         result = self.data.import_opml(xml)
         self.assertEqual(result, {"added": 2, "duplicates": 1, "invalid": 1})
-        self.assertEqual(self.db.subscriptions.find_one({"_id": "Example"})["section"], "Tech / Nested")
-        self.assertIsNotNone(self.db.subscriptions.find_one({"_id": "Example (2)"}))
+        self.assertEqual(self.db.folders.find_one({"_id": self.db.subscriptions.find_one({"name": "Example"})["folder_id"]})["name"], "Tech / Nested")
+        self.assertIsNotNone(self.db.subscriptions.find_one({"name": "Example (2)"}))
         self.assertEqual(self.data.import_opml(xml)["added"], 0)
         import xml.etree.ElementTree as ET
         exported = ET.fromstring(self.data.export_opml())
@@ -238,13 +241,13 @@ class DashboardTest(unittest.TestCase):
             self.data.import_opml('<!DOCTYPE opml [<!ENTITY x "bad">]><opml><body/></opml>')
 
     def test_move_delete_subscription(self):
-        self.data.change_source("BBC", "move", "New section")
+        self.data.change_source(1, "move", "New section")
         self.assertIn("BBC", [s["name"] for g in self.data.sources()["groups"] if g["name"] == "New section" for s in g["sources"]])
-        self.data.change_source("BBC", "delete")
+        self.data.change_source(1, "delete")
         self.assertNotIn("BBC", [s["name"] for g in self.data.sources()["groups"] for s in g["sources"]])
         self.assertEqual(self.data.sources()["total"], 1)
         self.assertIsNotNone(self.data.detail(str(self.id)))
-        self.assertFalse(self.db.subscriptions.find_one({"_id": "BBC"}))
+        self.assertFalse(self.db.subscriptions.find_one({"_id": 1}))
 
     def test_rename_source_preserves_identity_and_read_state(self):
         import deck
@@ -253,46 +256,45 @@ class DashboardTest(unittest.TestCase):
         article = self.db.articles.find_one({"_id": self.id})
         read_state = list(self.db.read_state.find())
         counters = list(self.db.read_counters.find())
-        subscription = self.db.subscriptions.find_one({"_id": "BBC"})
-        self.data.jobs["BBC"] = {"status": "downloading"}
+        subscription = self.db.subscriptions.find_one({"_id": 1})
+        self.data.jobs[1] = {"status": "downloading"}
 
-        self.data.change_source("BBC", "rename", new_name=" BBC News.com ")
-        self.assertEqual(self.db.subscriptions.find_one({"_id": "BBC"}),
-                         {**subscription, "display_name": "BBC News.com"})
-        source = next(s for s in deck.configured_sources(self.db) if s.name == "BBC")
-        self.assertEqual(source.display_name, "BBC News.com")
+        self.data.change_source(1, "rename", new_name=" BBC News.com ")
+        self.assertEqual(self.db.subscriptions.find_one({"_id": 1}),
+                         {**subscription, "name": "BBC News.com", "name_key": "bbc news.com"})
+        source = next(s for s in deck.configured_sources(self.db) if s.id == 1)
+        self.assertEqual(source.name, "BBC News.com")
         self.assertEqual(self.db.articles.find_one({"_id": self.id}), article)
         self.assertEqual(list(self.db.read_state.find()), read_state)
         self.assertEqual(list(self.db.read_counters.find()), counters)
-        self.assertEqual(self.data.jobs["BBC"], {"status": "downloading"})
-        self.assertEqual(self.data.list(["BBC"], 0, view_read=False)["articles"], [])
-        self.assertTrue(self.data.list(["BBC"], 0, view_read=True)["articles"][0]["read"])
+        self.assertEqual(self.data.jobs[1], {"status": "downloading"})
+        self.assertEqual(self.data.list([1], 0, view_read=False)["articles"], [])
+        self.assertTrue(self.data.list([1], 0, view_read=True)["articles"][0]["read"])
         entry = next(s for g in self.data.sources()["groups"] for s in g["sources"]
-                     if s["name"] == "BBC")
-        self.assertEqual(entry, {"name": "BBC", "label": "BBC News.com", "count": 0})
+                     if s["id"] == 1)
+        self.assertEqual(entry, {"id": 1, "name": "BBC News.com", "count": 0})
         outline = next(n for n in ET.fromstring(self.data.export_opml()).iter("outline")
                        if n.get("xmlUrl") == "https://bbc.example/rss")
         self.assertEqual(outline.get("text"), "BBC News.com")
         for invalid in ("", "   ", "Slashdot", "slashdot", "a\nb", "x" * 101):
             with self.assertRaises(ValueError):
-                self.data.change_source("BBC", "rename", new_name=invalid)
+                self.data.change_source(1, "rename", new_name=invalid)
         with self.assertRaises(ValueError):
-            self.data.change_source("Slashdot", "rename", new_name="bbc news.com")
+            self.data.change_source(2, "rename", new_name="bbc news.com")
         with self.assertRaises(ValueError):
-            self.data.change_source("missing", "rename", new_name="New")
-        self.assertEqual(self.db.subscriptions.find_one({"_id": "BBC"})["display_name"],
+            self.data.change_source(999, "rename", new_name="New")
+        self.assertEqual(self.db.subscriptions.find_one({"_id": 1})["name"],
                          "BBC News.com")
 
     def test_rename_folder_preserves_membership(self):
-        self.db.subscriptions.insert_one({"_id": "Other news", "format": "RSS",
-            "urls": ["https://example.org/news"], "section": "News"})
+        catalog.insert_source(self.db, "Other news", ["https://example.org/news"], "News", format="RSS")
         self.data.change_read({"id": str(self.id), "read": True})
         article = self.db.articles.find_one({"_id": self.id})
         state = list(self.db.read_state.find())
         for invalid in ("technology", "", "x" * 101):
             with self.assertRaises(ValueError):
-                self.data.change_source("News", "rename-folder", new_name=invalid)
-        self.data.change_source("News", "rename-folder", new_name="Current affairs")
+                self.data.change_source(self.news, "rename-folder", new_name=invalid)
+        self.data.change_source(self.news, "rename-folder", new_name="Current affairs")
         groups = {g["name"]: g["sources"] for g in self.data.sources()["groups"]}
         self.assertNotIn("News", groups)
         self.assertEqual({s["name"] for s in groups["Current affairs"]}, {"BBC", "Other news"})
@@ -309,7 +311,7 @@ class DashboardTest(unittest.TestCase):
                     self.data.add_source("New Feed", "https://example.org/feed")
                     thread.call_args.kwargs["target"]()
                 index.assert_called_once_with(db=self.db)
-                download.assert_called_once_with(self.db, ["New Feed"], limit=100)
-        self.assertEqual(self.data.source_job("New Feed"),
+                download.assert_called_once_with(self.db, [self.db.subscriptions.find_one({"name": "New Feed"})["_id"]], limit=100)
+        self.assertEqual(self.data.source_job(self.db.subscriptions.find_one({"name": "New Feed"})["_id"]),
                          {"status": "complete", "indexed": 3, "attempts": 3})
 

@@ -9,6 +9,7 @@ from unittest.mock import patch
 import mongomock
 from pymongo.errors import DuplicateKeyError
 import deck
+import catalog
 
 
 class BackendTests(unittest.TestCase):
@@ -30,19 +31,21 @@ class BackendTests(unittest.TestCase):
         self.assertIn("LiveAuctioneers", source_lookup)
 
     def test_atlas_subscriptions_are_authoritative(self):
-        self.assertEqual(deck.configured_sources(self.db), [])
+        with self.assertRaises(RuntimeError):
+            deck.configured_sources(self.db)
         self.db.subscriptions.insert_one({
             "_id": "Dynamic feed", "format": "RSS",
             "urls": ["https://example.com/rss"], "section": "Custom",
             "time_enabled": False,
         })
+        catalog.migrate(self.db, apply=True)
         sources = deck.configured_sources(self.db)
         self.assertEqual([source.name for source in sources], ["Dynamic feed"])
         self.assertIsInstance(sources[0], deck.SourceRSS)
         self.assertEqual(sources[0].urls, ["https://example.com/rss"])
         self.assertEqual(sources[0].section, "Custom")
         self.assertFalse(sources[0].time_enabled)
-        self.db.subscriptions.delete_one({"_id": "Dynamic feed"})
+        self.db.subscriptions.delete_one({"name": "Dynamic feed"})
         self.assertEqual(deck.configured_sources(self.db), [])
 
     def test_atomic_upsert(self):
@@ -134,3 +137,4 @@ class ConfigurationTests(unittest.TestCase):
             self.assertIs(deck.get_database(), client.return_value["deck"])
             deck.get_database()
             client.assert_called_once_with("mongodb+srv://example.invalid", tz_aware=True)
+

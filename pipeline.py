@@ -231,6 +231,8 @@ def index_entries(source, db=None, *, dry_run=False):
         if db is None:
             import deck
             db = deck.get_database()
+        if type(source.id) is not int and db.schema.find_one({"_id": "numeric_catalog"}):
+            raise RuntimeError("Indexing requires a configured numeric source ID")
         ensure_indexes(db)
     count = 0
     for entry in source.entries:
@@ -254,7 +256,7 @@ def index_entries(source, db=None, *, dry_run=False):
         if "time" not in fields:
             insert["time"] = stamp
         if not dry_run:
-            update = {"$set": fields, "$setOnInsert": insert, "$addToSet": {"sources": source.name}}
+            update = {"$set": fields, "$setOnInsert": insert, "$addToSet": {"sources": source.id}}
             try:
                 db.articles.update_one({"url": url}, update, upsert=True)
             except DuplicateKeyError:

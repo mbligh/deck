@@ -118,8 +118,7 @@ It follows PVR's native ThreadingHTTPServer model and uses the existing
 
 The compact dark full-viewport reader has independently scrolling source tree,
 article list and article panes, with pointer and keyboard adjustable dividers.
-The News, Technology and Other folders are presentation-only mappings in
-dashboard/server.py; no schema changes. All sources and individual folders can
+Folders are stored in the Atlas catalog described below. All sources and individual folders can
 be selected. Article lists page in batches of 500, newest publication first
 (with insertion time and ID as tie-breakers). The reader displays sanitized
 cooked HTML, safely supports historical parse.html, or shows the RSS summary
@@ -155,7 +154,7 @@ BBC iPlayer URLs (`/iplayer` and `/iplayer/…`) are excluded by the BBC downloa
 
 ## Runtime RSS subscriptions
 
-The dashboard + button accepts a feed URL and optional source name, saves it in Atlas collection rss_sources, then indexes and downloads up to 100 articles in a background thread. Subsequent index/run/download/reparse commands recognize saved sources; scheduled runs handle remaining or retryable work. Static metadata/sources remains unchanged. Index dry-run now reads Atlas to discover dynamic subscriptions. Import errors leave the subscription saved for subsequent scheduled attempts. The dashboard is unauthenticated and now permits subscription writes and server-side retrieval of user-supplied feeds; use only on a trusted LAN, never expose it publicly. Same-origin JSON POSTs are required.
+The dashboard + button accepts a feed URL and optional source name, saves it in Atlas collection subscriptions, then indexes and downloads up to 100 articles in a background thread. Subsequent index/run/download/reparse commands recognize saved sources; scheduled runs handle remaining or retryable work. Static metadata/sources remains unchanged. Index dry-run now reads Atlas to discover dynamic subscriptions. Import errors leave the subscription saved for subsequent scheduled attempts. The dashboard is unauthenticated and now permits subscription writes and server-side retrieval of user-supplied feeds; use only on a trusted LAN, never expose it publicly. Same-origin JSON POSTs are required.
 
 New RSS sources appear in the sidebar immediately after saving, with counts refreshed after indexing and downloading. The import status remains visible while the sidebar refreshes; subsequent refreshes preserve the selected source.
 
@@ -173,7 +172,7 @@ Download and run --limit is a per-source attempt budget (default 100); unfiltere
 
 Slashdot's story text uses a paragraph-like div with inline links and formatting. The common extraction pipeline wraps inline-only div.p contents in a semantic paragraph, retaining the outer div and original whitespace, to preserve link-boundary spacing and avoid duplicate quoted text. Existing paragraphs and block-level or unknown descendants are left alone. Slashdot's downloader isolates a unique story container before using the common pipeline; other layouts retain generic extraction.
 
-Atlas deck.subscriptions is now the sole active subscription registry: _id is the feed name, format selects the source class, urls is an array, time_enabled preserves date handling, and section controls the sidebar. The original metadata/sources and rss_sources are retained only as historical migration inputs, never consulted by current indexing. Right-click a feed to move it to an existing or new section or delete the subscription; downloaded articles remain in All articles. Scheduled downloads only process currently subscribed sources.
+Atlas deck.subscriptions is the sole active subscription registry: numeric _id identifies a feed, name is its current user-visible/CLI name, folder_id references deck.folders, format selects the source class, urls is an array and time_enabled preserves date handling. The original metadata/sources and rss_sources are retained only as historical migration inputs, never consulted by current indexing. Right-click a feed to move it to an existing or new section or delete the subscription; downloaded articles remain in All articles. Scheduled downloads only process currently subscribed sources.
 
 The sidebar hamburger menu imports OPML 1/2 RSS/Atom outlines into Atlas, skipping normalized duplicate URLs, assigning unique names and retaining folder paths as flat sections. Imported feeds are indexed/downloaded by the next scheduled run, rather than starting an unbounded background job. Export downloads deck.opml with all current RSS URLs grouped by section; non-RSS custom sources are excluded. XML declarations for DTDs/entities are rejected and request sizes are bounded.
 
@@ -181,12 +180,32 @@ Read state is per user/source (currently fixed user mbligh), stored in read_stat
 
 View Read checkbox in the sidebar menu defaults off: unread-only article API pagination excludes read rows and sidebar hides zero-unread feeds/folders when the list is loaded; enabling restores all. Reading an item (including bulk mark-read) updates its read state and unread counts immediately, but every loaded row remains visible until switching feeds/folders, refreshing, or explicitly changing View Read. Pagination counts only unread rows when View Read is off; keyboard traversal can revisit newly read rows and skips feeds with zero unread articles when advancing to another feed. Feed/folder context menus mark all read for their members; deleting a folder removes its subscriptions, preserving downloaded articles and rejecting deletion during active imports.
 
-Feed/folder context menus support Rename. Feed renames set an optional
-`subscriptions.display_name`, used in the sidebar, article metadata display
-and OPML export. The original subscription ID remains unchanged for article
-memberships, read sequences, counters, scheduled downloads and CLI commands.
-Folder renames change only the matching subscriptions' `section` values.
-Existing labels and folder names cannot be merged accidentally by renaming.
+Feed/folder context menus rename a single catalog document. Numeric source IDs
+are immutable, monotonically allocated from catalog_counters; numeric folder
+IDs are allocated independently. A case-folded name_key enforces unique active
+names. A source move sets folder_id; empty folders can remain until deleted.
+The sidebar loads the small source/folder map in memory (no per-article joins).
+Articles.sources contains numeric IDs; read_seq uses their string forms as BSON
+field keys. read_state.source and its composite _id use numeric IDs, and
+read_counters._id is numeric. Deleted subscriptions retain a historical name in
+retired_sources so their articles still have labels. New subscriptions never
+reuse IDs. CLI selection resolves the current source name once, and the API
+and UI use immutable IDs throughout. Site-specific extraction is hostname
+based; the Digg RSS rule is stored separately from its name.
+
+Upgrade from the name-keyed model: stop the dashboard, disable cron and wait
+for all Deck commands to exit; take a full database backup, including subscriptions, articles, read_state and read_counters (the old export_all only includes articles/sites). Run ./migrate_catalog
+for a non-writing preview, then ./migrate_catalog --apply. The migration
+stores a durable checkpoint before touching existing references, preserves
+article IDs, read sequence numbers and ranges, and uses the previous display
+name if present as the sole new name. Historical orphaned references are
+allocated retired source IDs. Each article conversion is atomic and marked
+source_schema=2; interruption can be recovered by rerunning --apply while
+writers are still stopped. The application refuses to start against an
+unmigrated or partially migrated catalog. Restart only the updated dashboard
+and cron after success; older versions must not write to the new schema.
+No redownload/reparse is required. Fresh databases also require migration
+initialization. This migration is offline, not a cross-collection transaction.
 
 
 The + control accepts a direct RSS/Atom URL, website URL or publication name. Direct feeds are identified first; website discovery checks HTML autodiscovery and feed links, then common feed paths. When local discovery fails, Feedsearch's public API and Feedly's feed directory are fallback services; keyword searches use Feedly. Candidates are fetched and parsed before presentation, deduplicated by final URL, and selected explicitly before the existing subscription/import job. No new Python dependencies; requests are size-, timeout- and candidate-bounded. An unverified explicit URL can still be added after confirmation.

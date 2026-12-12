@@ -21,7 +21,7 @@ function setup() {
     }
     const articleList = element("div"), reader = element("div");
     const count = {textContent:2};
-    const source = {hidden:false, sourceNames:["A"], querySelector:()=>count, hasAttribute:()=>true};
+    const source = {hidden:false, sourceNames:[1], querySelector:()=>count, hasAttribute:()=>true};
     const folder = {hidden:false, querySelectorAll:()=>[source]};
     const sources = {querySelectorAll: selector=>selector.startsWith("details") ? [folder] : [source]};
     const document = {
@@ -29,10 +29,10 @@ function setup() {
         querySelectorAll:()=>[], addEventListener(){}, createElement:element,
     };
     const data = [
-        {id:"1",title:"One",sources:["A"],read:false},
-        {id:"2",title:"Two",sources:["A"],read:false},
-        {id:"3",title:"Three",sources:["B"],read:false},
-        {id:"4",title:"Four",sources:["B"],read:false}
+        {id:"1",title:"One",sources:[1],read:false},
+        {id:"2",title:"Two",sources:[1],read:false},
+        {id:"3",title:"Three",sources:[2],read:false},
+        {id:"4",title:"Four",sources:[2],read:false}
     ];
     const context = vm.createContext({document, URLSearchParams, data, requests:[], detailCalls:[]});
     const code = fs.readFileSync(path.join(__dirname,"../dashboard/static/app.js"),"utf8");
@@ -47,7 +47,7 @@ function setup() {
         loadDetail = async (id, mark) => {detailCalls.push([id,mark]);};
         writeRead = async ({sources}) => {
             for (const a of data) if (!sources.length || a.sources.some(n=>sources.includes(n))) a.read=true;
-            applyCounts({total:0,groups:[{sources:[{name:"A",count:0}]}]});
+            applyCounts({total:0,groups:[{sources:[{id:1,name:"A",count:0}]}]});
         };
     `,context);
     const rows = () => articleList.querySelectorAll(".item");
@@ -77,7 +77,7 @@ test("read rows remain visible and append offset counts unread rows only", async
 test("unread counts update immediately, visibility updates at list reset", async () => {
     const {context,source,folder,count} = setup();
     await context.loadList();
-    context.applyCounts({total:0,groups:[{sources:[{name:"A",count:0}]}]});
+    context.applyCounts({total:0,groups:[{sources:[{id:1,name:"A",count:0}]}]});
     assert.equal(count.textContent,0);
     assert.equal(source.hidden,false);
     assert.equal(folder.hidden,false);
@@ -89,7 +89,7 @@ test("unread counts update immediately, visibility updates at list reset", async
 test("bulk read updates visible rows without reloading and refreshes selection toggle", async () => {
     const {context,rows} = setup();
     await context.loadList();
-    await context.markSourcesRead(["A"]);
+    await context.markSourcesRead([1]);
     assert.equal(context.requests.length,1);
     assert.equal(rows().length,2);
     assert.ok(rows().every(r=>!r.hidden && r.classList.contains("read")));
@@ -109,3 +109,4 @@ test("View Read pagination does not adjust for read-state changes", async () => 
     assert.equal(context.requests[1],2);
     assert.deepEqual(rows().map(r=>r.articleId),["1","2","3","4"]);
 });
+

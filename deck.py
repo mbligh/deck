@@ -3,6 +3,7 @@ import feedparser, pprint, pymongo, requests, time, os, re, datetime, pytz, json
 from pathlib import Path
 from functools import lru_cache
 import bs4
+import catalog
 BeautifulSoup = bs4.BeautifulSoup
 from dateutil import parser
 from dateutil.tz import UTC
@@ -213,9 +214,9 @@ class EntryTorrent(Entry):
 
 class Source:
     def __init__(self, name, urls, time_enabled=True, title_search=None):
-        self.name = name
-        if not name or re.search(r'[/\."$]', name) or name in ("sources", "users"):
-            raise ValueError(f"Invalid source name: {name}")
+        self.name = catalog.validate_name(name)
+        self.id = name  # Standalone/legacy fixture; configured sources use integer IDs.
+        self.rss_filter_key = "digg" if name == "Digg" else None
 
         self.urls = urls if type(urls) is list else [urls]
         self.dirname = os.path.dirname(self.urls[0])
@@ -228,7 +229,7 @@ class Source:
         return index_entries(self, db, dry_run=dry_run)
 
     def find(self, *args, **kwargs):
-        return get_database().articles.find({"sources": self.name}, *args, **kwargs)
+        return get_database().articles.find({"sources": self.id}, *args, **kwargs)
 
     def find_latest_record(self):
         return next(self.find().sort([("inserted", -1), ("_id", -1)]).limit(1), None)
@@ -239,10 +240,10 @@ class Source:
 
 
 class SourceRSS(Source):
-    filters = { "Digg" : [ ("SPONSORED", "kicker"), ("AFFILIATE", "kicker") ] }
+    filters = { "digg" : [ ("SPONSORED", "kicker"), ("AFFILIATE", "kicker") ] }
 
     def rss_filter(self, rss_entry):
-        for (substr, field) in SourceRSS.filters.get(self.name, []):
+        for (substr, field) in SourceRSS.filters.get(self.rss_filter_key, []):
             if substr in rss_entry.get(field, ""):
                 return True
         return False
@@ -416,12 +417,15 @@ def load_sources(path=None):
 
 def configured_sources(db):
     """Active subscriptions are defined exclusively in Atlas."""
+    catalog.require_ready(db)
+    folders = {r["_id"]: r["name"] for r in db.folders.find({}, {"name": 1})}
     result = []
-    for row in db.subscriptions.find().sort("_id", 1):
-        source = SOURCE_TYPES[row["format"]](row["_id"], row["urls"],
+    for row in db.subscriptions.find().sort("name_key", 1):
+        source = SOURCE_TYPES[row["format"]](row["name"], row["urls"],
                                              time_enabled=row.get("time_enabled", True))
-        source.section = row.get("section", "Other sources")
-        # Keep the identifier stable for article memberships and read state.
-        source.display_name = row.get("display_name") or source.name
+        source.id = row["_id"]
+        source.folder_id = row["folder_id"]
+        source.section = folders[source.folder_id]
+        source.rss_filter_key = row.get("rss_filter")
         result.append(source)
     return result

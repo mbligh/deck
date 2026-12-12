@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Migrate Deck to stable numeric source and folder IDs (offline)."""
+import argparse
+import catalog
+import deck
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--apply", action="store_true", help="Apply migration; stop cron and dashboard first")
+args = parser.parse_args()
+try:
+    print(catalog.migrate(deck.get_database(), apply=args.apply, progress=lambda msg: print(msg, flush=True)))
+except Exception as exc:
+    parser.exit(1, f"Migration failed: {type(exc).__name__}: {exc}\n")
