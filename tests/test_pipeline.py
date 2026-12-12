@@ -662,6 +662,27 @@ class WrappedImageTests(unittest.TestCase):
         self.assertEqual(str(soup), original)
 
 class GenericLeadFigureTests(unittest.TestCase):
+    def test_standalone_lead_image_with_short_body(self):
+        raw = '<main><article><img src="https://cdn.example.com/cartoon.png" alt="Cartoon"><header><h1>Weekly cartoon</h1><img src="https://cdn.example.com/avatar.png"></header><p>Short note.</p></article></main>'
+        with patch.object(p.trafilatura, "extract", return_value="<p>Short note.</p>"):
+            result = p.parse_html(raw)
+        self.assertIn("cartoon.png", result["cooked"])
+        self.assertIn("cartoon.png", result["markdown"])
+        self.assertNotIn("avatar.png", result["cooked"])
+        with patch.object(p.trafilatura, "extract", return_value=None):
+            result = p.parse_html(raw)
+        self.assertIn("cartoon.png", result["cooked"])
+
+    def test_standalone_lead_rejects_ambiguous_or_decorative_images(self):
+        prose = "Substantial article prose. " * 20
+        image = '<img src="https://cdn.example.com/cartoon.png" alt="Cartoon">'
+        for contents in (image + image + f"<p>{prose}</p>",
+                         image.replace('alt="Cartoon"', 'alt=""') + f"<p>{prose}</p>",
+                         f"<p>{prose}</p>" + image):
+            with patch.object(p.trafilatura, "extract", return_value=f"<p>{prose}</p>"):
+                result = p.parse_html(f"<main><article>{contents}</article></main>")
+            self.assertNotIn("cartoon.png", result["cooked"])
+
     def test_captioned_lead_restored_without_duplicates(self):
         prose = "This is a substantial paragraph of article prose about an important event. " * 5
         lead = '<figure><img alt="Cover" src="https://cdn.example.com/cover.jpg?width=700"><figcaption>Photo caption</figcaption></figure>'
