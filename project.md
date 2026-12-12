@@ -246,7 +246,10 @@ JSON POSTs, with bounded request size.
   show a compact fallback link. Publishers may see the browser IP.
 - Up/Down navigates the current list; Down at the end loads more or advances
   to the next nonempty feed, skipping hidden feeds and avoiding overlapping
-  folder-wide lists. No wrap after final feed or All articles.
+  folder-wide lists. No wrap after final feed or All articles. Backspace and
+  Delete mark the displayed article read without advancing, reloading it,
+  or changing its scroll position; they do not toggle it back to unread.
+  Keyboard shortcuts do not intercept editing fields or dialogs.
 - Plus button accepts RSS/Atom URL, website URL or publication keyword.
   Discovery validates direct feeds, HTML autodiscovery/feed links, common
   feed paths, then Feedsearch and Feedly search as fallbacks; keyword searches

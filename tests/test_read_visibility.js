@@ -6,13 +6,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function setup() {
+function setup({realDetail = false} = {}) {
+    const callbacks = [];
     function element(tag) {
         const classes = new Set();
         return {tagName: tag.toUpperCase(), hidden:false, children:[],
             set className(value) { classes.clear(); value.split(" ").forEach(v=>classes.add(v)); },
             classList: {add: v=>classes.add(v), remove: v=>classes.delete(v),
                 contains: v=>classes.has(v), toggle(v, on) { if(on) classes.add(v); else classes.delete(v); }},
+            addEventListener() {},
             append(...nodes) { this.children.push(...nodes); },
             replaceChildren(...nodes) { this.children = nodes; },
             querySelectorAll(selector) { return this.children.filter(n=>n.classList.contains(selector.slice(1))); },
@@ -26,7 +28,8 @@ function setup() {
     const sources = {querySelectorAll: selector=>selector.startsWith("details") ? [folder] : [source]};
     const document = {
         querySelector: selector=>({"#sources":sources,"#articles":articleList,"#reader":reader}[selector] || {}),
-        querySelectorAll:()=>[], addEventListener(){}, createElement:element,
+        querySelectorAll:()=>[], addEventListener(type, callback){ if (type === "keydown") callbacks.push(callback); },
+        createElement:element, createTextNode:text=>({textContent:text}),
     };
     const data = [
         {id:"1",title:"One",sources:[1],read:false},
@@ -34,24 +37,39 @@ function setup() {
         {id:"3",title:"Three",sources:[2],read:false},
         {id:"4",title:"Four",sources:[2],read:false}
     ];
-    const context = vm.createContext({document, URLSearchParams, data, requests:[], detailCalls:[]});
+    const context = vm.createContext({document, URLSearchParams, data, requests:[], detailCalls:[], readCalls:[], realDetail});
     const code = fs.readFileSync(path.join(__dirname,"../dashboard/static/app.js"),"utf8");
     vm.runInContext(code.replace(/\nloadSources\(\);\s*$/, "") + `
         api = async url => {
+            if (url.startsWith("/api/articles/")) {
+                detailCalls.push(url);
+                return data.find(a => a.id === url.split("/").at(-1));
+            }
             const query = new URLSearchParams(url.split("?")[1]);
             requests.push(Number(query.get("offset")));
             const matching = data.filter(a => query.get("view_read")==="1" || !a.read);
             const start = Number(query.get("offset"));
             return {articles:matching.slice(start,start+2),more:matching.length>start+2};
         };
-        loadDetail = async (id, mark) => {detailCalls.push([id,mark]);};
-        writeRead = async ({sources}) => {
+        if (!realDetail) loadDetail = async (id, mark) => {detailCalls.push([id,mark]);};
+        writeRead = async ({sources, id, read}) => {
+            if (id) {
+                readCalls.push([id, read]);
+                data.find(a => a.id === id).read = read;
+                return;
+            }
             for (const a of data) if (!sources.length || a.sources.some(n=>sources.includes(n))) a.read=true;
             applyCounts({total:0,groups:[{sources:[{id:1,name:"A",count:0}]}]});
         };
     `,context);
     const rows = () => articleList.querySelectorAll(".item");
-    return {context,data,rows,source,folder,count};
+    const key = async (key, options = {}) => {
+        let prevented = false;
+        await callbacks.at(-1)({key, target:{closest:()=>null},
+            preventDefault(){prevented = true;}, ...options});
+        return prevented;
+    };
+    return {context,data,rows,source,folder,count,reader,key};
 }
 
 test("read rows remain visible and append offset counts unread rows only", async () => {
@@ -110,3 +128,47 @@ test("View Read pagination does not adjust for read-state changes", async () => 
     assert.deepEqual(rows().map(r=>r.articleId),["1","2","3","4"]);
 });
 
+
+for (const shortcut of ["Backspace", "Delete"]) {
+    test(shortcut + " marks read without navigating or replacing the article", async () => {
+        const {context, data, rows, reader, key} = setup({realDetail:true});
+        await context.loadList();
+        const [first, second] = rows();
+        const page = reader.children[0];
+        const toggle = page.children[1].children.at(-1);
+        assert.equal(toggle.textContent, "Mark read");
+        reader.scrollTop = 321;
+        assert.equal(await key(shortcut), true);
+        assert.equal(data[0].read, true);
+        assert.equal(data[1].read, false);
+        assert.equal(first.classList.contains("read"), true);
+        assert.equal(first.classList.contains("selected"), true);
+        assert.equal(second.classList.contains("selected"), false);
+        assert.equal(toggle.textContent, "Mark unread");
+        assert.equal(reader.children[0], page);
+        assert.equal(reader.scrollTop, 321);
+        assert.equal(context.detailCalls.length, 1);
+        assert.equal(context.requests.length, 1);
+        assert.equal(rows().length, 2);
+        await key(shortcut);
+        assert.equal(context.readCalls.length, 1);
+        await toggle.onclick();
+        assert.equal(data[0].read, false);
+        await key(shortcut);
+        assert.equal(data[0].read, true);
+        assert.equal(context.readCalls.length, 3);
+    });
+}
+
+test("read shortcuts ignore editing targets, modifiers and absent selection", async () => {
+    const {context, data, key} = setup({realDetail:true});
+    await key("Backspace");
+    await context.loadList();
+    for (const shortcut of ["Backspace", "Delete"]) {
+        assert.equal(await key(shortcut, {target:{closest:()=>({})}}), false);
+        assert.equal(await key(shortcut, {ctrlKey:true}), false);
+        assert.equal(await key(shortcut, {defaultPrevented:true}), false);
+    }
+    assert.equal(data[0].read, false);
+    assert.equal(context.readCalls.length, 0);
+});

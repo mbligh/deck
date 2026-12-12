@@ -24,7 +24,7 @@ function dateLabel(value) {
 let sourceLabels = new Map();
 function metadata(a) { return [a.sources.map(name => sourceLabels.get(name) || name).join(", "), dateLabel(a.date)].filter(Boolean).join(" · "); }
 let filter = [], offset = 0, listVersion = 0, detailVersion = 0;
-let selectedSource, selectedItem;
+let selectedSource, selectedItem, markCurrentRead;
 let loadingList = false, crossingFeed = false;
 let readWrites = Promise.resolve();
 let viewRead = false;
@@ -465,6 +465,7 @@ async function loadList(append = false, markFirst = false) {
         detailVersion++;
         offset = 0;
         selectedItem = null;
+        markCurrentRead = null;
         message(articles, "Loading articles…");
         message(reader, "Select an article.");
         articles.scrollTop = 0;
@@ -553,6 +554,7 @@ function checkArticleImages(content) {
 }
 async function loadDetail(id, mark = false) {
     const version = ++detailVersion;
+    markCurrentRead = null;
     message(reader, "Loading article…");
     reader.scrollTop = 0;
     try {
@@ -584,6 +586,11 @@ async function loadDetail(id, mark = false) {
             } catch (_) {} finally { toggle.disabled = false; }
         }
         toggle.onclick = () => setRead(!isRead);
+        // The shortcut is one-way, unlike the read/unread toggle.
+        markCurrentRead = () => {
+            if (selectedItem?.articleId === id && !isRead && !toggle.disabled)
+                return setRead(true);
+        };
         meta.append(document.createTextNode(" · "), toggle);
         page.append(meta);
         const content = element("div", null, "content");
@@ -640,13 +647,18 @@ async function advanceFeed() {
         crossingFeed = false;
     }
 }
-// Navigate from any pane, without scrolling the reader.
+// Navigate or mark read from any pane, without scrolling the reader.
 document.addEventListener("keydown", async e => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const markRead = e.key === "Backspace" || e.key === "Delete";
+    if (!markRead && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
         e.target.closest("dialog, input, textarea, select, [contenteditable=true]")) return;
     e.preventDefault();
     if (loadingList || crossingFeed) return;
+    if (markRead) {
+        await markCurrentRead?.();
+        return;
+    }
     const items = Array.from(articles.querySelectorAll(".item"));
     const index = items.indexOf(selectedItem);
     const direction = e.key === "ArrowDown" ? 1 : -1;
