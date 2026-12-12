@@ -1,56 +1,310 @@
 # Deck
 
-Predownload news articles and eventually forum threads from RSS/Atom feeds,
-CSS selectors or site-specific scrapers. Store articles in MongoDB Atlas for
-a separate reader. Python 3.13; legacy frontend/CGI is out of scope.
+## Purpose and current status
 
-## Backend
+Deck is a self-hosted, prefetching news/feed reader. It indexes feeds, downloads
+article HTML in the background, extracts readable articles, and presents them
+in a compact three-pane browser UI. MongoDB Atlas is the authoritative store.
+The project is designed for ordinary Debian/Python installations: no Docker,
+npm, frontend build system or separate application framework is required.
 
-- **Indexer:** discovers article URLs and metadata. RSS and
-  LiveAuctioneers adapters remain configured in `metadata/sources`.
-- **Downloader:** claims due articles, retrieves raw HTML and extracts readable
-  content. Indexing never resets already downloaded content or insertion time.
-- Atlas database `deck` uses two collections:
+**Status as of 2026-12-12:** the numeric source/folder catalog migration has
+completed on the user's Atlas database. The operator reported 172 source
+identities (including any historical/retired identities), 13 folders and
+3,798 converted article documents, with final status `migrated`. These are
+migration-time counts, not a live inventory. The expected schema version is 2.
+The old name-keyed schema must no longer be written by older Deck versions.
 
-| Collection | Fields |
+## Architecture and code map
+
+```text
+RSS/Atom / custom source
+      |
+      v
+./index -> deck.py Source adapters -> pipeline.index_entries
+      |                                     |
+      |                         MongoDB Atlas: articles (queued)
+      |                                     |
+      +--- ./run --------> ./download -> hostname adapter -> HTTP
+                                            |
+                               cleaned gzip HTML -> Atlas raw_html
+                                            |
+                               Trafilatura -> cooked HTML
+                                            +-> markdownify -> Markdown
+                                            |
+                       ./reparse ------------+
+                                            |
+./deck_dashboard -> dashboard/server.py -> Atlas metadata + cooked HTML
+                 -> browser (plain HTML/CSS/JS)
+```
+
+| Component | Responsibility |
 | --- | --- |
-| articles | Unique normalized `url`, `sources` array, title, summary, time, inserted, last_seen, source_metadata, download, raw_html, cooked, markdown, parse |
-| sites | Unique `_id` (hostname or configured group), next_allowed, lease_until, token |
+| `deck.py` | Atlas connection, Source and Entry classes, RSS/Atom and legacy custom indexers, subscription loading, import/export helpers |
+| `catalog.py` | Stable numeric source/folder IDs, name validation, catalog indexes, resumable schema migration |
+| `pipeline.py` | URL normalization, unified article upserts, downloader dispatch, queue/site leases, retry policy, HTML cleanup/compression/extraction |
+| `commands.py`, `index`, `download`, `run`, `pull` | One-shot CLI orchestration (`pull` aliases index) |
+| `reparse`, `migrate_catalog` | Offline maintenance of stored articles/schema |
+| `deck_dashboard`, `dashboard/server.py` | Native Python ThreadingHTTPServer, JSON API, HTML sanitization, subscription mutations |
+| `dashboard/read_state.py` | Per-user/per-source high-water marks and read ranges |
+| `dashboard/discovery.py` | Feed URL autodiscovery and external feed-directory search |
+| `dashboard/static/` | Static index.html, style.css, app.js, and red mixer-slider SVG favicon |
+| `metadata/sites.json` | Site throttling policy; identical configuration required across workers |
+| `metadata/sources`, historical data/metadata exports | Legacy migration/reference material, **not** the active source registry |
+| `tests/` | Python unittest/mongomock tests and dependency-free Node JavaScript tests |
 
-Normalization resolves relative URLs, lowercases host/scheme, strips fragments,
-default ports and common tracking query parameters, preserves meaningful query
-parameters and does not conflate HTTP with HTTPS or distinct paths.
-Publication time falls back to insertion time. Provider-specific metadata is
-nested; the latest discovery supplies the shared title/summary/metadata.
+## Database and identity model
 
-Download status: pending, downloading, retry, succeeded, failed. Atomic claims
-increment attempts and issue a five-minute lease/token; expired claims can be
-recovered, and stale workers cannot finish new claims. Maximum five attempts,
-exponential backoff starting at five minutes, HTTP Retry-After honored for both
-article and site. Non-HTML, oversized content, permanent HTTP errors and known
-torrent/media links fail without fetching media files.
+Use Atlas database `deck`. `deck.get_database()` reads a MongoDB URI from
+`~/.mongodb/deck` and returns a timezone-aware PyMongo database handle.
+No local database fallback exists.
 
-Site policy is configured in `metadata/sites.json` (or `--site-config`):
-default three-second delay after each request, exact hostnames can share a named
-group and custom delay; BBC hosts are grouped. All downloader processes share
-site leases in Atlas, including across redirects. Maintain identical group
-configuration across workers. Each invocation works sequentially, scans past
-busy sites, and defers longer cooldowns to another invocation. No global
-cross-process concurrency cap is imposed.
+| Collection | Purpose / important fields |
+| --- | --- |
+| `folders` | Numeric immutable `_id`, mutable `name`, derived case-folded `name_key` |
+| `subscriptions` | Numeric immutable `_id`, `name`, `name_key`, numeric `folder_id`, `format`, `urls` array, `time_enabled`, optional `rss_filter` |
+| `articles` | BSON ObjectId, unique normalized `url`, numeric `sources` array, title, summary, time, inserted, last_seen, source_metadata, download/parse state, raw_html, raw_html_encoding, cooked, markdown, read_seq; optional thumbnail |
+| `read_state` | Composite `_id` object {user, source}, plus user, numeric source ID, read_through, read_ranges |
+| `read_counters` | Numeric source `_id`, `next` (highest allocated read sequence) |
+| `catalog_counters` | Separate atomic integer allocators for `sources` and `folders`; IDs are never reused |
+| `retired_sources` | Numeric ID and historical name of unsubscribed/orphaned sources, for old article labels |
+| `sites` | Site/group ID, next_allowed, lease_until, token, last_request, request_count |
+| `schema` | `_id: "numeric_catalog"`, `version: 2` when ready; version 1 contains an interrupted migration's checkpoint |
 
-Downloaded HTML (up to 4 MiB before preprocessing) is cleaned and gzip-compressed as BSON binary, with final URL and MIME type.
-Parsing is independent: pending, succeeded, failed, or skipped for known media.
-Successful downloads are saved before parsing; interrupted pending parsing is
-recovered on the next downloader run. Trafilatura extracts article HTML into the top-level `cooked` field, preserving
-formatting, links, images and tables where possible. Failed extraction omits
-`cooked`. The stored `raw_html` BSON binary is unchanged by normal reparsing. Both raw and cooked
-HTML are untrusted; the dashboard sanitizes extracted HTML before rendering.
+Example current records (abridged):
 
-## Setup and commands
+```json
+{"_id": 3, "name": "Technology", "name_key": "technology"}
+{"_id": 17, "name": "Slashdot", "name_key": "slashdot", "folder_id": 3, "format": "RSS", "urls": ["https://slashdot.org/rss"]}
+{"sources": [17], "read_seq": {"17": 482}}
+{"_id": {"user": "mbligh", "source": 17}, "user": "mbligh", "source": 17, "read_through": 480, "read_ranges": [[482, 482]]}
+```
 
-Install requirements.txt (system packages are fine). Store the Atlas URI as a
-single plain-text line in `~/.mongodb/deck` (chmod 600), with readWrite access
-to deck. No local fallback or committed credentials.
+The small catalog is loaded into memory for each command or relevant request;
+there are no per-article database joins. The CLI resolves the current exact
+human-readable source name to its numeric ID. API filters, selections and
+background jobs use numeric IDs. BSON field names must be strings, so read_seq
+keys are string representations of integer source IDs.
+
+Rename changes one catalog record and its derived name_key; article membership,
+read history, and active job identity stay unchanged. Move changes a
+subscription's folder_id. Empty folders can exist independently. Active
+source and folder names are unique case-insensitively in their respective
+collections. Subscription URLs have a unique index; normalized duplicates
+are also checked during dashboard imports. Deleting a source/folder removes
+subscriptions, not downloaded articles or read state; retired IDs retain
+historical names. Newly added subscriptions get new IDs even if a retired
+name is reused. Folders are flat, not recursively nested.
+
+Other indexes: unique articles.url; article queue index on download.status,
+download.next_attempt and inserted; source/inserted index; sites.next_allowed.
+Large HTML fields must be projected out *before* blocking sorts to avoid
+Atlas memory-limit errors.
+
+## Indexing
+
+Atlas subscriptions (not JSON configuration files) define the active sources.
+`SourceRSS` uses feedparser for RSS/Atom, re-reading feeds on each invocation.
+A subscription may have multiple URLs; partial feed failures log the endpoint
+and error but do not discard successful entries from other URLs. The command
+exits nonzero for failures. Custom LiveAuctioneers and historical Rugby adapters
+remain in the code; the former currently assumes a specific auction catalog,
+and neither should be confused with a general CSS-selector indexer.
+
+All sources use the same normalized URL-keyed article collection. URL
+normalization resolves relative URLs, lowercases scheme and hostname, strips
+fragments, default ports and common trackers (including utm_*; BBC also drops
+at_medium, at_campaign and ocid), while preserving meaningful query strings,
+paths and HTTP/HTTPS distinctions. The URL is the deduplication key, not the
+RSS entry's GUID. An article may belong to several sources. Upserts preserve
+insertion time and existing download state, accumulate memberships, update
+title/summary/publication time when supplied, and store provider-specific
+metadata under source_metadata. Missing publication time falls back to insertion
+time. Debug INDEX output prints the normalized URL.
+
+Site-specific acceptance rules are applied before insertion and again during
+download/redirect/reparse where applicable. A Digg-specific RSS filter for
+sponsored/affiliate kickers is keyed by rss_filter, not the mutable name.
+
+## Download queue and extraction
+
+### Queue
+
+- Article download states: pending, downloading, retry, succeeded, failed.
+  Claims atomically increment attempts and acquire a five-minute lease/token.
+  Expired claims can be recovered; stale workers cannot finish a newer claim.
+- HTML limit: 4 MiB before preprocessing. HTTP requests have bounded timeouts,
+  a 90-second article deadline and a redirect-hop limit. Non-HTML, oversized
+  responses, permanent HTTP errors and known torrent/mega media fail rather
+  than saving media.
+- Maximum five attempts; retry backoff starts at five minutes and doubles.
+  Retry-After can extend article retry and site cooldown. Terminal states
+  omit next_attempt.
+- SitePolicy provides a shared Atlas lease per hostname or configured group
+  (BBC hosts share a group). Default cooldown is three seconds; redirect
+  hops acquire the relevant site lease. Request counts include attempted HTTP
+  hops and failures. Each process works sequentially, skips busy sites and
+  defers long cooldowns. There is no global cross-process concurrency cap.
+- Default download limit is 100 **per selected source per invocation**. Shared
+  articles are fetched once and count against each applicable source's budget.
+  Unqualified index/run/download use all active subscriptions; inactive-only
+  articles are not normally downloaded by scheduled jobs.
+
+### Raw and derived storage
+
+Ordinary fetch uses requests; Bloomberg uses the standard `curl` executable
+from PATH (not cf-curl or a proxy). Hostname-based downloader dispatch is
+independent of subscription name and also applies to redirect hops and final
+URL parsing. Fetch returns bytes or a redirect, with MIME/status validation.
+
+The successful download is saved before extraction. Parse states are pending,
+succeeded, failed or skipped; the next downloader invocation can recover
+pending parses. Trafilatura (minimum 2.4 in requirements) produces HTML
+`cooked`, and markdownify converts that HTML into `markdown`. Their combined
+UTF-8 size is limited to 4 MiB. Failures record a bounded parse.error, omit
+derived content and clear stale derived fields; download status/raw HTML are
+retained for ordinary articles. Reparse performs guarded atomic updates and
+reports changed/skipped/failed records rather than overwriting concurrent work.
+
+New HTML is pre-cleaned and gzip-compressed into BSON binary raw_html with
+raw_html_encoding = gzip-clean-html-v2. Executable scripts, style blocks and
+embedded data:image URLs in known attributes/srcsets are stripped. JSON script
+data (application/json and +json including JSON-LD), external and lazy-loading
+image references, markup and noscript fallbacks remain in stored HTML.
+Compressed output is not an exact HTTP-response archive. Legacy uncompressed
+and v1 gzip records remain readable; decompression of gzip is bounded to 16 MiB.
+Deck does not cache remote images. URLs embedded as data images are deliberately
+discarded rather than stored as blobs.
+
+### Generic article extraction
+
+Prefer robust generic fixes over new site-specific rules. BeautifulSoup
+preprocesses HTML, then Trafilatura runs with favor_precision, formatting,
+links, images and tables enabled; comments disabled.
+
+- Remove navigation, footer, aside, interactive and aria-hidden/visually-hidden
+  elements, scripts, styles, noscript and iframe before extraction.
+- Resolve relative URLs and srcset candidates against the final HTTP URL or
+  valid document base; restore lazy images using data-src/data-lazy-src/
+  data-original without replacing real src values.
+- Convert only simple image-caption layout tables to semantic figures.
+  Preserve real data tables.
+- Normalize inline-only div.p and consecutive BR paragraph boundaries,
+  including legacy FONT wrappers, retaining inline links, punctuation,
+  whitespace and existing structured content.
+- Prefer an unambiguous primary semantic article inside main with sufficient
+  prose; disambiguate peer articles with a unique H1. Generic fallback is the
+  cleaned full page. Normalize clear single lead/wrapped inline images in the
+  primary article without changing multi-image or captioned figures.
+- Conservatively strip recognized trailing recommendation sections (Related
+  topics, More from, More on, Read more about, You may also be interested in,
+  etc.) only with evidence of link/list/image boilerplate, preserving
+  substantive sections. Explicit newsletter/promotional banner evidence
+  permits removal of terminal banners. Do not truncate ordinary prose
+  merely because it contains similar words.
+
+### Site adapters in pipeline.py
+
+| Site | Special handling |
+| --- | --- |
+| BBC | Exclude iPlayer, Sounds, audio, programmes and /news/videos/ pages; normalize BBC tracking params |
+| Bloomberg | Business news RSS feed; reject /news/audio/ and /news/videos/; standard curl fetch |
+| Slashdot | Isolate a unique article div.p story body and use shared normalization; fall back for unusual layouts |
+| The Register | Prefer primary article, use unique main article .bodytext fallback; avoid extracting the homepage/recommendations |
+| Guardian | Recover missing unique lead figure from explicitly marked article media, preserving caption/credit |
+| Wired | Recover lead image and normalize inline asset figures; reject paths ending in -coupon(s), -promo-code(s), -coupon-code(s), -discount-code(s), ignoring case/query/trailing slash |
+| XKCD | Numbered comics retain the unique static comic image and hover-text caption; ambiguous/interactive comics fail extraction instead of returning footer text |
+| YouTube | Recognized watch, shorts, live, embed and youtu.be video URLs use RSS description text and an i.ytimg.com thumbnail reference, not player HTML. Mark available during indexing; convert queued/legacy records without network fetch, remove raw HTML and preserve membership/read state |
+
+## Frontend and API
+
+Run `./deck_dashboard` (default http://127.0.0.1:8788/) or use --bind and
+--port for a trusted LAN. No authentication or TLS; read-state user is
+currently fixed to mbligh. The service makes outbound requests to user-supplied
+feeds. **Never expose it publicly.** Mutating browser requests are same-origin
+JSON POSTs, with bounded request size.
+
+- Dark compact full-viewport three-pane layout: folder/source tree, article
+  list, reader. Defaults are 1/6, 1/3 and 1/2 of available width, with draggable
+  and keyboard-adjustable dividers, independently scrolling panes, 18px
+  system sans-serif article text, no global header/footer.
+- Only download.status=succeeded articles are visible, even if parsing failed.
+  Lists are newest publication first with insertion time and ID tie-breakers;
+  500 items per page, then Load More. All articles and each folder/source
+  have selectable lists. Sidebar counts represent unread articles.
+- Reader displays allowlisted reconstructed cooked HTML or legacy parse.html;
+  if missing, shows RSS summary and parse-status notice. The original
+  article link opens separately. Never serve raw_html. Relative image URLs
+  are resolved against final URL, Trafilatura graphic nodes become img,
+  direct remote HTTP(S) images load without referrer, and failing image loads
+  show a compact fallback link. Publishers may see the browser IP.
+- Up/Down navigates the current list; Down at the end loads more or advances
+  to the next nonempty feed, skipping hidden feeds and avoiding overlapping
+  folder-wide lists. No wrap after final feed or All articles.
+- Plus button accepts RSS/Atom URL, website URL or publication keyword.
+  Discovery validates direct feeds, HTML autodiscovery/feed links, common
+  feed paths, then Feedsearch and Feedly search as fallbacks; keyword searches
+  use Feedly. Verified candidates are deduplicated and selectable. An
+  explicitly confirmed unverified URL can be saved. Adding creates the
+  subscription immediately, then indexes/downloads up to 100 articles in a
+  background thread; later cron runs handle remaining work. Import job
+  progress is only in memory.
+- Hamburger menu contains View Read, mark section read, OPML import/export.
+  OPML 1/2 import retains nested paths as flat folder labels, skips duplicate
+  normalized URLs and assigns unique names; scheduled indexing handles those
+  imports. Export groups active RSS URLs by current folder/name, omitting
+  non-RSS sources. DTD/entity declarations are forbidden.
+- Right-click menus support rename, delete and mark all read on folders and
+  sources, plus move on sources. Deletion preserves articles and is refused
+  while a relevant background import is running.
+
+Main API routes:
+
+| Method/path | Purpose |
+| --- | --- |
+| GET /api/sources | Folder/source ID/name map and unread counts, including historical labels |
+| GET /api/articles?source=17&offset=0&view_read=0 | Paginated metadata list; repeat source for folder-wide filter |
+| GET /api/articles/{article_id} | Sanitized reader content, metadata, parse status and read flag |
+| POST /api/discover | Search/direct discovery of available feeds |
+| POST /api/sources; GET /api/source-job?id=17 | Add a subscription and poll background import |
+| POST /api/source-action | Rename, move or delete source/folder by numeric ID |
+| GET/POST /api/opml | Export/import OPML |
+| POST /api/read | Mark article read/unread or mark selected sources/all read |
+
+### Read tracking
+
+One record per user/source, using a contiguous high-water mark plus inclusive
+merged read_ranges for exceptions. Stable sequence numbers are allocated lazily
+in batches when successful downloads become visible, in oldest-first time
+order for the initial batch. Late downloads receive new sequence numbers
+regardless of publication date; never renumber a source after allocation.
+
+Shared articles are considered read if **any** source membership is read.
+Explicit article read/unread updates all memberships; mark all read advances
+the selected source ranges. The first automatically previewed item is not
+marked read; deliberate selection marks read after display. View Read
+defaults off. Newly read rows remain visible in the current list until
+switching feeds/folders, refreshing or toggling View Read; counts update
+immediately. Pagination tracks unread rows to avoid skips. Zero-count sources
+and folders are hidden on unread-only reloads. Mark unread reverses an
+individual selection. There is no automatic history expiration.
+
+The dashboard computes read-state snapshots from projected article metadata and
+per-source state in memory, not a join or individual per-article DB lookup.
+This is appropriate for the current small database, but whole-catalog scans
+may become a scaling concern. One dashboard process serializes read-state
+writes; multi-process/multi-user concurrency and authentication are not yet
+designed as production features.
+
+## Operations and maintenance
+
+### Installation
+
+Install dependencies listed in requirements.txt (system packages preferred
+where available), Python 3.13 target; install curl for Bloomberg. Put the
+Atlas URI on a single line in ~/.mongodb/deck (chmod 600), with readWrite
+access to Deck. Never commit credentials. Fresh databases need
+`./migrate_catalog --apply` initialization before starting workers.
 
 ```sh
 ./show
@@ -60,223 +314,102 @@ to deck. No local fallback or committed credentials.
 ./run --dry-run
 ./index
 ./download
+./find_latest_record BBC
+./deck_dashboard --bind 0.0.0.0 --port 8788
 ```
 
-Commands are executable one-shot jobs, intended for cron. Writes are default;
-`--dry-run` makes no database mutations, including index creation and lease
-recovery. Index preview fetches feeds, download preview does not fetch pages.
-Run preview shows newly discovered URLs and separately previews the existing
-queue; it does not simulate insertion. Positional names and repeatable
-`--source` flags are supported; no selection means all sources. `./pull` is
-a compatibility alias for index. `./find_latest_record BBC` queries unified
-articles. `./export_all` writes current articles/sites to ignored exports/
-without overwriting historical data/metadata exports.
+CLI accepts positional names or repeatable --source. No selection means all
+active subscriptions for ordinary jobs. --dry-run does not mutate Atlas,
+including no index/lease writes; index preview fetches feeds, download preview
+does not fetch pages. Run preview separately shows discovery and existing
+queue without simulating insertion. `./pull` aliases index.
 
-Legacy article collections can be explicitly dropped by the operator; there
-is no automatic destructive migration. Indexing recreates the new schema.
-Historical exports remain in git, not imported.
+Scheduled on slagg, the operator's cron command is:
+```sh
+(cd /home/mbligh/deck && ./index ; ./download) >> /home/mbligh/.log/deck 2>&1
+```
+Use the native one-shot commands, not a frontend scheduler. Logs/stderr include
+normalized URLs and feed/reparse failure diagnostics. Dashboard database errors
+log the MongoDB code without dumping credentials or raw documents.
 
-## Testing
+### Reprocessing and storage
 
-Install requirements-test.txt:
+```sh
+./reparse BBC
+./reparse --all
+./reparse --all --dry-run
+./reparse --all --limit 100
+./reparse --all --compact-only
+```
+
+Reparse operates on successful records with stored BSON binary HTML, without
+network downloads. It updates derived formats and parse metadata, preserving
+ordinary raw/download fields. Already-downloaded records are not automatically
+reparsed on a code update. Compact-only converts legacy/v1 raw storage to v2,
+skips v2 records, reports bytes_saved and is resumable. It preserves ordinary
+metadata/cooked/markdown/read state; legacy YouTube is a deliberate exception
+converted to description/thumbnail. Preview and limit can be used to batch
+any maintenance. Metadata-only sorting precedes fetching raw documents one
+at a time. A nonzero exit means failed or concurrently changed records.
+Deploy current code to all workers before compaction.
+
+Atlas previously reached a 512 MB quota and blocked writes. Removing large
+unnecessary video player HTML and compacting raw storage substantially reduced
+usage. The current storage headroom is not recorded here; check live Atlas
+stats before large migrations. The existing `./export_all` exports only
+articles/sites into ignored exports/; it is **not a full database backup**.
+Use a full database backup including catalog, counters and read state for
+schema changes. No automatic retention/pruning policy is implemented.
+
+### Numeric catalog migration (already completed on the current database)
+
+Historical reference / instructions for a fresh or older deployment only:
+stop dashboard, disable cron, wait for all Deck commands to exit, back up
+the entire database, then:
+
+```sh
+./migrate_catalog
+./migrate_catalog --apply
+```
+
+Without --apply this is a non-writing preview. The migration persists its
+mapping and old subscription records in a durable version-1 checkpoint,
+allocates stable IDs for active and historical/orphaned identities, rewrites
+article source memberships and read_seq keys atomically per document (marking
+source_schema=2), moves read-state/counter keys, writes the catalog and finally
+sets schema version 2. Previous display_name becomes the sole current name.
+It preserves article IDs, read sequences/ranges, URLs and content. The
+migration is resumable with --apply after interruption while writers remain
+stopped, not a cross-collection transaction. New CLI/dashboard versions refuse
+to run on an uninitialized or partially migrated catalog. A completed migration
+returns already migrated; no redownload or reparse is required. Resume only
+updated workers after success.
+
+## Testing and constraints
+
+Use requirements-test.txt for Python tests, including mongomock:
+
 ```sh
 python3 -m unittest discover -s tests -v
+node --test tests/*.js
 ```
-Tests use an in-memory MongoDB substitute and mocked HTTP.
 
-## Future work
+Node is only a development/test tool; no npm packages or runtime Node server.
+Tests mock HTTP and Atlas and cover normalization, queue/retry, extraction,
+images, read state, navigation, discovery/OPML, catalog rename and migration
+interruption/resume. The numeric catalog change was tested with 103 Python
+tests and 14 JavaScript tests passing locally; those were not live Atlas
+integration tests.
 
-Rework LiveAuctioneers discovery beyond the historical single catalog.
-Generic CSS indexers, richer article parsing, images and forum thread/post
-synchronization, reader enhancements.
+Remaining work: improve LiveAuctioneers discovery, general CSS-selector
+indexing and eventual forum/thread synchronization; refine extraction for
+unusual sites and publisher-specific failures; add authentication when
+appropriate, retention/storage management and scale read-state snapshots if
+the article corpus grows. Remote image reliability, blocked publishers,
+interactive comics and non-HTML media are known limitations. Do not weaken
+sanitization or bypass queue/storage safeguards to solve individual extraction
+issues.
 
-## Article cleanup
-
-BBC tracking parameters at_medium, at_campaign and ocid are stripped only on BBC hosts. BBC Sounds, audio and programme URLs are excluded from indexing and downloading. Parsing prefers prose blocks and removes common interactive controls. Terminal downloads omit next_attempt. Site request_count counts attempted HTTP requests (including redirects and failures), and last_request records the start; historical counts are not reconstructed.
-
-RSS feed failures report the endpoint and HTTP status or parse exception; remaining feeds are processed and successful entries saved, with a nonzero command exit on partial failure.
-
-Bloomberg discovery uses the business news RSS feed at https://www.bloomberg.com/feeds/business/news.rss.
-
-## Downloader adapters
-
-`pipeline.py` defines Downloader, BBCDownloader and BloombergDownloader. Hostname dispatch selects an adapter for indexing acceptance, each HTTP redirect hop and parsing (using the final URL). Base fetch uses requests and returns raw bytes, redirect URL and MIME type. Base parsing uses Trafilatura with BeautifulSoup preprocessing. BBC and Bloomberg override URL acceptance; Bloomberg audio/video pages are skipped without network requests. Queue state, leases, retry and throttling remain shared. Existing terminal records are not rewritten.
-
-BloombergDownloader overrides fetch to use standard curl from PATH. Curl configuration files are disabled, redirects are handled by the shared queue, and HTTP status, MIME, Retry-After, deadline and size checks are retained. Other hosts use requests. Install curl using the system package manager.
-
-Existing successfully parsed records are unchanged until explicitly requeued for parsing; no automatic bulk migration is performed. New parses replace legacy parse.text/parse.html with cooked HTML.
-
-The top-level `markdown` field is generated from the Trafilatura-extracted `cooked` HTML using markdownify, avoiding a second extraction pass. Both derived fields are omitted on failure; their combined UTF-8 size is limited to 4 MiB. Existing records are not automatically reprocessed.
-
-## Reader prototype
-
-Run `./deck_dashboard` (default http://127.0.0.1:8788/) or
-`./deck_dashboard --bind 0.0.0.0 --port 8788` on a trusted private LAN.
-There is no authentication or TLS; do not expose the service publicly.
-It follows PVR's native ThreadingHTTPServer model and uses the existing
-`deck.get_database()` connection. No additional dependencies, npm or build step.
-
-The compact dark full-viewport reader has independently scrolling source tree,
-article list and article panes, with pointer and keyboard adjustable dividers.
-Folders are stored in the Atlas catalog described below. All sources and individual folders can
-be selected. Article lists page in batches of 500, newest publication first
-(with insertion time and ID as tie-breakers). The reader displays sanitized
-cooked HTML, safely supports historical parse.html, or shows the RSS summary
-and an unavailable notice. Raw HTML is never returned. Remote HTTP(S) images
-load directly in the browser without a referrer; publishers can still see
-the browser IP. All state is transient; no read/unread, saved state or writes.
-
-## Reprocessing downloaded articles
-
-`./reparse Slashdot`, `./reparse BBC`, or `./reparse --all` regenerate
-cooked HTML and Markdown from stored raw_html without network downloads.
-Use `--dry-run` to list candidates or `--limit N` to bound processing.
-Only successfully downloaded BSON HTML is eligible. Previous derived fields
-are replaced atomically; failures clear stale derived fields and record the
-parse error. Download state and raw HTML remain unchanged for ordinary articles. Concurrent changes
-to the parse or download state cause the update to be skipped and reported.
-
-Article list queries explicitly project small metadata before sorting and pagination, avoiding Atlas's 32 MiB blocking-sort memory limit when raw and cooked HTML accumulate. Database errors log the MongoDB error code without exposing credentials or raw documents.
-
-The dashboard converts Trafilatura's `graphic` elements into ordinary sanitized `img` tags at render time, including existing cooked articles. Relative image URLs resolve against the final article URL; only HTTP(S) URLs are allowed. Images load directly in the browser, with no image download or storage by Deck. Failed browser image loads display a compact placeholder with a link to the image (or preserve its existing link), distinguishing external loading failures from images absent from extracted HTML.
-
-Article extraction uses Trafilatura's global precision mode to reduce boilerplate. A conservative publisher-independent postprocessing rule removes recognized trailing recommendation headings followed exclusively by lists, images or link-only blocks, without removing later substantive sections. Both cooked HTML and Markdown use the cleaned result. Existing articles can be refreshed with `./reparse --all`.
-
-Reparse sorts projected article IDs/metadata before loading each raw HTML document individually to avoid Atlas blocking-sort memory limits. Preview never fetches raw HTML.
-
-BBC `/news/videos/` pages are excluded during discovery and downloading. Existing downloaded media pages are marked parse.skipped on reparse, retaining raw HTML and download metadata. Parse failures store the exception type and bounded message in parse.error and emit diagnostics to stderr; reparse reports skipped separately from failures.
-
-Generic recommendation cleanup recognizes heading prefixes (including More from and Read more about), requiring trailing link/image evidence rather than plain factual lists. Explicit promotional/newsletter banner alt text identifies terminal promotional images, optionally followed by an explicit newsletter signup paragraph; ordinary images and mid-article material are retained.
-
-The generic trailing recommendation headings also include “You may also be interested in:”.
-
-BBC iPlayer URLs (`/iplayer` and `/iplayer/…`) are excluded by the BBC downloader adapter, including discovery, fetching and reparsing of existing records.
-
-## Runtime RSS subscriptions
-
-The dashboard + button accepts a feed URL and optional source name, saves it in Atlas collection subscriptions, then indexes and downloads up to 100 articles in a background thread. Subsequent index/run/download/reparse commands recognize saved sources; scheduled runs handle remaining or retryable work. Static metadata/sources remains unchanged. Index dry-run now reads Atlas to discover dynamic subscriptions. Import errors leave the subscription saved for subsequent scheduled attempts. The dashboard is unauthenticated and now permits subscription writes and server-side retrieval of user-supplied feeds; use only on a trusted LAN, never expose it publicly. Same-origin JSON POSTs are required.
-
-New RSS sources appear in the sidebar immediately after saving, with counts refreshed after indexing and downloading. The import status remains visible while the sidebar refreshes; subsequent refreshes preserve the selected source.
-
-The dashboard lists and counts only successfully downloaded articles (including downloaded articles whose extraction failed); queued and failed downloads remain in Atlas for normal processing. All sources remove elements with the visually-hidden CSS class before Trafilatura, avoiding stray accessibility labels such as BBC's Published marker while retaining visible timestamps for extraction. Existing articles can be reparsed from stored HTML.
-
-The dashboard tab uses a transparent SVG favicon depicting three red mixer sliders, served as a local static asset.
-
-Default pane widths are one-sixth for sources, one-third for the article list and one-half for the reader, excluding divider widths. Minimum widths and manual divider resizing are retained.
-
-Article extraction prefers an unambiguous semantic article inside a single main element when it contains substantial paragraph text; multiple peer articles require a unique H1 in the selected article. If extraction fails, generic sites fall back to the full cleaned document. The Register uses a unique main article .bodytext fallback instead of extracting the surrounding recommendations; failure to extract either candidate is reported as a parse failure.
-
-Up/Down arrow keys navigate the current article list from any pane, keeping the selection visible and loading the next page at the end if available. Down at the end of a feed selects the first article of the next nonempty feed in sidebar order, opening collapsed folders and skipping hidden feeds. Folder-wide lists advance past their own feeds to avoid revisiting the same articles; All articles and the final feed do not wrap. Editable controls and modified key combinations retain their normal behavior.
-
-Download and run --limit is a per-source attempt budget (default 100); unfiltered runs include all queued sources, including dynamic RSS feeds. Shared articles are fetched once and consume one attempt against each selected source they belong to. Preview applies the same per-source limits without writes.
-
-Slashdot's story text uses a paragraph-like div with inline links and formatting. The common extraction pipeline wraps inline-only div.p contents in a semantic paragraph, retaining the outer div and original whitespace, to preserve link-boundary spacing and avoid duplicate quoted text. Existing paragraphs and block-level or unknown descendants are left alone. Slashdot's downloader isolates a unique story container before using the common pipeline; other layouts retain generic extraction.
-
-Atlas deck.subscriptions is the sole active subscription registry: numeric _id identifies a feed, name is its current user-visible/CLI name, folder_id references deck.folders, format selects the source class, urls is an array and time_enabled preserves date handling. The original metadata/sources and rss_sources are retained only as historical migration inputs, never consulted by current indexing. Right-click a feed to move it to an existing or new section or delete the subscription; downloaded articles remain in All articles. Scheduled downloads only process currently subscribed sources.
-
-The sidebar hamburger menu imports OPML 1/2 RSS/Atom outlines into Atlas, skipping normalized duplicate URLs, assigning unique names and retaining folder paths as flat sections. Imported feeds are indexed/downloaded by the next scheduled run, rather than starting an unbounded background job. Export downloads deck.opml with all current RSS URLs grouped by section; non-RSS custom sources are excluded. XML declarations for DTDs/entities are rejected and request sizes are bounded.
-
-Read state is per user/source (currently fixed user mbligh), stored in read_state with read_through and inclusive merged read_ranges. Stable per-source sequences are allocated in batches when downloaded articles first become visible, with durable counters; existing articles are backfilled lazily, and late downloads receive new sequences. Shared articles are read if any membership is read; individual read/unread updates all memberships. Sidebar counts are unread counts. Explicit article selection marks read after successful display; automatic first-item preview does not. Reader toggle and hamburger Mark section as read are available. Read history is retained without automatic age expiration. Single dashboard process serializes updates; no authentication yet.
-
-View Read checkbox in the sidebar menu defaults off: unread-only article API pagination excludes read rows and sidebar hides zero-unread feeds/folders when the list is loaded; enabling restores all. Reading an item (including bulk mark-read) updates its read state and unread counts immediately, but every loaded row remains visible until switching feeds/folders, refreshing, or explicitly changing View Read. Pagination counts only unread rows when View Read is off; keyboard traversal can revisit newly read rows and skips feeds with zero unread articles when advancing to another feed. Feed/folder context menus mark all read for their members; deleting a folder removes its subscriptions, preserving downloaded articles and rejecting deletion during active imports.
-
-Feed/folder context menus rename a single catalog document. Numeric source IDs
-are immutable, monotonically allocated from catalog_counters; numeric folder
-IDs are allocated independently. A case-folded name_key enforces unique active
-names. A source move sets folder_id; empty folders can remain until deleted.
-The sidebar loads the small source/folder map in memory (no per-article joins).
-Articles.sources contains numeric IDs; read_seq uses their string forms as BSON
-field keys. read_state.source and its composite _id use numeric IDs, and
-read_counters._id is numeric. Deleted subscriptions retain a historical name in
-retired_sources so their articles still have labels. New subscriptions never
-reuse IDs. CLI selection resolves the current source name once, and the API
-and UI use immutable IDs throughout. Site-specific extraction is hostname
-based; the Digg RSS rule is stored separately from its name.
-
-Upgrade from the name-keyed model: stop the dashboard, disable cron and wait
-for all Deck commands to exit; take a full database backup, including subscriptions, articles, read_state and read_counters (the old export_all only includes articles/sites). Run ./migrate_catalog
-for a non-writing preview, then ./migrate_catalog --apply. The migration
-stores a durable checkpoint before touching existing references, preserves
-article IDs, read sequence numbers and ranges, and uses the previous display
-name if present as the sole new name. Historical orphaned references are
-allocated retired source IDs. Each article conversion is atomic and marked
-source_schema=2; interruption can be recovered by rerunning --apply while
-writers are still stopped. The application refuses to start against an
-unmigrated or partially migrated catalog. Restart only the updated dashboard
-and cron after success; older versions must not write to the new schema.
-No redownload/reparse is required. Fresh databases also require migration
-initialization. This migration is offline, not a cross-collection transaction.
-
-
-The + control accepts a direct RSS/Atom URL, website URL or publication name. Direct feeds are identified first; website discovery checks HTML autodiscovery and feed links, then common feed paths. When local discovery fails, Feedsearch's public API and Feedly's feed directory are fallback services; keyword searches use Feedly. Candidates are fetched and parsed before presentation, deduplicated by final URL, and selected explicitly before the existing subscription/import job. No new Python dependencies; requests are size-, timeout- and candidate-bounded. An unverified explicit URL can still be added after confirmation.
-
-
-
-Article preprocessing resolves HTML URL attributes (including image srcset candidates) against the final downloaded article URL or the document’s HTTP(S) base URL, preserving query strings and fragments. Unambiguous two-row single-image caption layout tables become semantic figures before extraction; data tables are left intact. The same pipeline runs during download and reparse.
-
-Legacy article markup that separates prose with consecutive BR elements is normalized into paragraphs in inline-only flow containers, including old FONT wrappers. Single line breaks, image-only runs, inline links and formatting are retained; existing paragraphs and structured/block content are left untouched.
-
-Normalize lazy-loaded image placeholders using data-src/data-lazy-src/data-original, retaining real src attributes. For a unique semantic primary article, move a single leading figure into its explicitly marked article body when not already present. Require Trafilatura 2.4 or later for corrected nested inline link extraction.
-
-### YouTube video entries
-
-Recognized YouTube watch, shorts, live, embed and youtu.be video URLs use feed
-metadata rather than fetching the player page, regardless of which source
-contains the URL. Indexing generates cooked HTML and Markdown from the feed
-summary and a remote thumbnail URL, marks the entry available and removes any
-legacy raw HTML. The downloader handles already queued videos without network
-requests or site leases. Reparse can also convert legacy video records in place.
-Original links, source memberships and read state are preserved; thumbnails are
-not downloaded and no video is embedded.
-
-
-### Raw HTML storage compaction
-
-New downloads strip executable scripts, inline style blocks and embedded
-`data:image/` URLs in HTML attributes, preserving JSON script data (including
-JSON-LD and application/json), external/lazy-loading image references,
-markup and noscript fallbacks. The cleaned UTF-8 HTML is gzip-compressed into
-BSON binary `raw_html` with `raw_html_encoding: gzip-clean-html-v2`. Readers
-decompress with a bounded output size; v1 gzip and legacy uncompressed records
-remain readable. The stored source is not an exact HTTP-response archive.
-
-Run `./reparse --all --compact-only` to migrate legacy and v1 records without
-network downloads or article extraction. This is resumable and skips v2 records;
-use `--dry-run` or `--limit N` to preview or batch it.
-Ordinary article metadata, cooked HTML, Markdown and read state are untouched.
-Deploy the updated parser to all workers before starting compaction.
-
-URL-only YouTube RSS descriptions are valid; suppress BeautifulSoup's locator
-warning only during parsing of these descriptions. Other warnings remain enabled.
-
-
-Within an unambiguous main article, captionless single-image figures with
-nested layout wrappers are normalized to a paragraph containing the original
-image (and its link if present). This keeps otherwise discarded article photos
-in their original order without importing surrounding banners or galleries.
-Captioned figures and multi-image figures are unaffected.
-
-The Guardian puts its lead photograph in an explicitly marked media block
-outside the prose selected by Trafilatura. The Guardian adapter identifies
-that figure within the primary article; a reusable post-extraction helper
-restores a unique single photograph and its unambiguous caption/credit when
-missing. Existing images, ambiguous figures and unrelated page media are not
-duplicated or imported.
-
-Wired wraps its photos in responsive picture and asset-embed containers.
-Its adapter uses the common lead-figure recovery helper for the explicitly
-marked header image and normalizes unambiguous single-image inline asset
-figures within the article body to image and caption paragraphs before
-extraction. This preserves inline placement and credits without importing
-video players, multi-image galleries or surrounding recommendations.
-
-Wired indexing rejects URL paths ending in `-coupon(s)`, `-promo-code(s)`,
-`-coupon-code(s)` or `-discount-code(s)`, ignoring the trailing slash, query
-parameters and case. Other Wired articles and other websites are unaffected.
-
-Numbered XKCD comic pages use a dedicated parser instead of prose extraction.
-It retains the single image inside the unique comic container and renders the
-image's hover text as a caption in cooked HTML and Markdown. Image URLs are
-resolved against the downloaded page; surrounding navigation and footer text
-are excluded. Comics without an unambiguous static image (such as interactive
-comics) report a parse failure rather than returning unrelated page text.
+Keep this document synchronized with substantive architectural, schema and
+operational changes; prefer updating the relevant section over appending
+contradictory historical implementation notes.
