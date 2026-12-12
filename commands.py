@@ -12,15 +12,17 @@ def main(command, argv=None):
     parser.add_argument("--source", action="append", default=[])
     parser.add_argument("--dry-run", action="store_true", help="Never mutate Atlas")
     if command != "index":
-        parser.add_argument("--limit", type=int, default=100, help="Maximum download attempts per source (default: 100)")
+        parser.add_argument("--limit", type=int, help="Maximum download attempts per source (default: 100; unlimited with --redownload)")
         parser.add_argument("--site-config")
-        parser.add_argument("--retry-failed", action="store_true", help="Requeue selected browser-enabled or LWN HTTP 403 failures")
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--retry-failed", action="store_true", help="Requeue selected browser-enabled or LWN HTTP 403 failures")
+        mode.add_argument("--redownload", action="store_true", help="Queue all stored articles from selected sources for a fresh download; preserve old content on failure")
     args = parser.parse_args(argv)
     selected = list(dict.fromkeys(args.sources + args.source))
-    if command != "index" and args.limit < 1:
+    if command != "index" and args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
-    if command != "index" and args.retry_failed and not selected:
-        parser.error("--retry-failed requires an explicit source")
+    if command != "index" and (args.retry_failed or args.redownload) and not selected:
+        parser.error(("--redownload" if args.redownload else "--retry-failed") + " requires an explicit source")
     try:
         policy = pipeline.SitePolicy(args.site_config) if command != "index" else None
         db = deck.get_database()
@@ -44,7 +46,13 @@ def main(command, argv=None):
             if args.retry_failed:
                 reset = pipeline.retry_failed(db, active, dry_run=args.dry_run)
                 print(f"{'Would requeue' if args.dry_run else 'Requeued'} browser-enabled or LWN HTTP 403 failures: {reset}")
-            count = pipeline.download(db, active, dry_run=args.dry_run, limit=args.limit, policy=policy) if active else 0
+            if args.redownload:
+                queued = pipeline.queue_redownload(db, active, dry_run=args.dry_run)
+                print(f"{'Would queue' if args.dry_run else 'Queued'} articles for redownload: {queued}")
+                if args.dry_run:
+                    return int(failed)
+            limit = args.limit if args.redownload or args.limit is not None else 100
+            count = pipeline.download(db, active, dry_run=args.dry_run, limit=limit, policy=policy) if active else 0
             print(f"Download attempts: {count}")
         return int(failed)
     except Exception as exc:

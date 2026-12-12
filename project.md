@@ -97,7 +97,7 @@ subscriptions, not downloaded articles or read state; retired IDs retain
 historical names. Newly added subscriptions get new IDs even if a retired
 name is reused. Folders are flat, not recursively nested.
 
-Other indexes: unique articles.url; article queue index on download.status,
+Other indexes: unique articles.url; partial replacement queue index on redownload.status, redownload.next_attempt, inserted; article queue index on download.status,
 download.next_attempt and inserted; source/inserted index; sites.next_allowed.
 Large HTML fields must be projected out *before* blocking sorts to avoid
 Atlas memory-limit errors.
@@ -150,6 +150,19 @@ sponsored/affiliate kickers is keyed by rss_filter, not the mutable name.
   articles are fetched once and count against each applicable source's budget.
   Unqualified index/run/download use all active subscriptions; inactive-only
   articles are not normally downloaded by scheduled jobs.
+- `./download --source LWN --redownload` queues all stored articles belonging
+  to the selected source(s), not just recent RSS entries. Explicit source
+  selection is required; `--dry-run` previews without writes. The default
+  attempt limit is unlimited for this invocation, or use `--limit N` to
+  process a batch. Existing active download leases are not reset. Subsequent
+  ordinary download runs drain remaining replacement work and retry backoffs.
+  Successfully downloaded records retain their existing download/parse status,
+  raw/cooked/markdown, ID, memberships, read state and bookmarks while a
+  separate `redownload` state tracks the replacement's queue, lease and errors.
+  Fresh raw and parsed content replace the old copy atomically only after both
+  fetch and extraction succeed. Failed replacements remain visible; queue
+  errors are logged and stored separately. YouTube retains its special
+  metadata-only policy. Shared articles are refreshed once for all memberships.
 
 ### Raw and derived storage
 

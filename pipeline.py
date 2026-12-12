@@ -415,6 +415,8 @@ def downloader_for(url):
 def ensure_indexes(db):
     db.articles.create_index("url", unique=True)
     db.articles.create_index([("download.status", 1), ("download.next_attempt", 1), ("inserted", 1)])
+    db.articles.create_index([("redownload.status", 1), ("redownload.next_attempt", 1), ("inserted", 1)],
+                             partialFilterExpression={"redownload.status": {"$exists": True}})
     db.articles.create_index([("sources", 1), ("inserted", -1)])
     db.sites.create_index("next_allowed")
 
@@ -495,6 +497,44 @@ def eligible(stamp, sources=None):
     if sources:
         query["sources"] = {"$in": sources}
     return query
+
+
+def redownload_eligible(stamp, sources=None):
+    """A separate queue keeps the last-good download visible during refresh."""
+    query = {"download.status": "succeeded", "$or": [
+        {"redownload.status": {"$in": ["pending", "retry"]}, "redownload.next_attempt": {"$lte": stamp}},
+        {"redownload.status": "downloading", "redownload.lease_until": {"$lte": stamp}}]}
+    if sources:
+        query["sources"] = {"$in": sources}
+    return query
+
+
+def claim_redownload(db, candidate, stamp, token):
+    return db.articles.find_one_and_update(
+        {"_id": candidate["_id"], **redownload_eligible(stamp), "redownload.attempts": {"$lt": MAX_ATTEMPTS}},
+        {"$set": {"redownload.status": "downloading", "redownload.token": token,
+                  "redownload.lease_until": stamp + LEASE, "redownload.last_attempt": stamp},
+         "$inc": {"redownload.attempts": 1}}, return_document=ReturnDocument.AFTER)
+
+
+def finish_redownload(db, article, token, fields, *, success=False, youtube=False):
+    guard = {"_id": article["_id"], "download.status": "succeeded",
+             "redownload.status": "downloading", "redownload.token": token}
+    if success:
+        # Replace raw and derived content in one fenced operation, only after
+        # both the fetch and extraction succeeded. Never touch user state.
+        fields.update({"download.attempts": article["redownload"]["attempts"],
+                       "download.last_attempt": article["redownload"]["last_attempt"]})
+        unset = {"redownload": "", "download.next_attempt": "", "download.token": "",
+                 "download.lease_until": "", "parse.error": "", "parse.html": "", "parse.text": ""}
+        if youtube:
+            unset.update(raw_html="", raw_html_encoding="")
+    else:
+        unset = {"redownload.token": "", "redownload.lease_until": ""}
+        if fields.get("redownload.status") == "failed":
+            unset["redownload.next_attempt"] = ""
+            fields.pop("redownload.next_attempt", None)
+    return db.articles.update_one(guard, {"$set": fields, "$unset": unset})
 
 
 def acquire_site(db, key, stamp, token):
@@ -1433,12 +1473,24 @@ def compact_raw_html(db, sources=None, *, dry_run=False, limit=None):
 def download_one(db, candidate, policy, session):
     token = uuid4().hex
     url = candidate["url"]
+    refreshing = (candidate.get("download", {}).get("status") == "succeeded" and
+                  candidate.get("redownload", {}).get("status") in ("pending", "retry", "downloading"))
+    claim_article = claim_redownload if refreshing else claim
     if youtube_video_id(url):
-        article = claim(db, candidate, now(), token)
+        article = claim_article(db, candidate, now(), token)
         if article is None:
             return False
+        if refreshing:
+            return bool(finish_redownload(db, article, token, YouTubeDownloader().fields(article),
+                                          success=True, youtube=True).matched_count)
         return bool(store_youtube(db, article, {"_id": article["_id"], "download.token": token}).matched_count)
     if not downloader_for(url).accept_url(url):
+        if refreshing:
+            article = claim_article(db, candidate, now(), token)
+            if article is not None:
+                finish_redownload(db, article, token, {"redownload.status": "failed",
+                                                     "redownload.error": "Non-article media page"})
+            return False
         # Skip queued media without claiming a site or counting a network attempt.
         db.articles.update_one({"_id": candidate["_id"], **eligible(now())},
             {"$set": {"download.status": "failed", "download.error": "Non-article media page",
@@ -1450,7 +1502,7 @@ def download_one(db, candidate, policy, session):
         return False
     article = None
     try:
-        article = claim(db, candidate, now(), token)
+        article = claim_article(db, candidate, now(), token)
         if article is None:
             return False
         deadline = time.monotonic() + 90
@@ -1477,24 +1529,46 @@ def download_one(db, candidate, policy, session):
             else:
                 raise FetchFailure("Too many redirects", permanent=True)
             packed = pack_raw_html(raw)
+            if refreshing:
+                # Parse the same cleaned bytes that will be stored, before
+                # replacing any previously available article content.
+                try:
+                    derived = downloader_for(url).parse_html(
+                        unpack_raw_html({"raw_html": packed, "raw_html_encoding": RAW_ENCODING}), base_url=url)
+                except Exception as exc:
+                    message = " ".join(str(exc).split())[:500]
+                    raise FetchFailure(f"Replacement parse failed: {type(exc).__name__}: {message}") from exc
         except (requests.RequestException, FetchFailure, ValueError) as exc:
             extra = exc.delay if isinstance(exc, FetchFailure) else 0
             delay = max(delay, extra)
             permanent = isinstance(exc, FetchFailure) and exc.permanent
-            attempts = article["download"]["attempts"]
+            queue = "redownload" if refreshing else "download"
+            attempts = article[queue]["attempts"]
             failed = permanent or attempts >= MAX_ATTEMPTS
-            finish(db, article, token, {"download.status": "failed" if failed else "retry",
-                   "download.error": str(exc) if isinstance(exc, FetchFailure) else type(exc).__name__,
-                   "download.next_attempt": now() + timedelta(seconds=max(extra, 300 * 2 ** (attempts - 1)))})
+            fields = {queue + ".status": "failed" if failed else "retry",
+                      queue + ".error": str(exc) if isinstance(exc, FetchFailure) else type(exc).__name__,
+                      queue + ".next_attempt": now() + timedelta(seconds=max(extra, 300 * 2 ** (attempts - 1)))}
+            if refreshing:
+                finish_redownload(db, article, token, fields)
+                print(f"REDOWNLOAD {'FAILED' if failed else 'RETRY'} {article['url']}: {fields[queue + '.error']}", file=sys.stderr, flush=True)
+            else:
+                finish(db, article, token, fields)
         else:
-            # Durably save raw bytes first; interrupted parsing is recoverable.
-            result = finish(db, article, token, {"download.status": "succeeded",
-                     "download.completed": now(), "download.final_url": url,
-                     "download.content_type": media, "download.error": None,
-                     "raw_html": packed, "raw_html_encoding": RAW_ENCODING, "parse.status": "pending"})
-            release_site(db, key, token, delay)
-            if result.modified_count:
-                parse_pending(db, {"_id": article["_id"]})
+            fields = {"download.status": "succeeded", "download.completed": now(),
+                      "download.final_url": url, "download.content_type": media, "download.error": None,
+                      "raw_html": packed, "raw_html_encoding": RAW_ENCODING}
+            if refreshing:
+                fields.update(derived, **{"parse.completed": now()})
+                result = finish_redownload(db, article, token, fields, success=True)
+                if result.modified_count:
+                    print(f"REDOWNLOAD SUCCEEDED {article['url']}", flush=True)
+            else:
+                # Durably save ordinary new raw bytes first; interrupted parsing is recoverable.
+                fields["parse.status"] = "pending"
+                result = finish(db, article, token, fields)
+                release_site(db, key, token, delay)
+                if result.modified_count:
+                    parse_pending(db, {"_id": article["_id"]})
         return True
     finally:
         release_site(db, key, token, delay)
@@ -1573,8 +1647,35 @@ def retry_failed(db, sources, *, dry_run=False):
         "$unset": {"download.token": "", "download.lease_until": ""}}).modified_count
 
 
+def queue_redownload(db, sources, *, dry_run=False):
+    """Schedule every stored article in explicit sources, without hiding good copies."""
+    if not sources:
+        raise ValueError("Redownload requires an explicit source")
+    selected = {"sources": {"$in": sources}}
+    # Never reset another worker's download or replacement lease.
+    good = {**selected, "download.status": "succeeded",
+            "redownload.status": {"$ne": "downloading"}}
+    other = {**selected, "download.status": {"$in": ["pending", "retry", "failed"]}}
+    if dry_run:
+        rows = db.articles.find({"$or": [good, other]}, {"url": 1}).sort("inserted", 1)
+        count = 0
+        for row in rows:
+            print("PREVIEW REDOWNLOAD", row["url"])
+            count += 1
+        return count
+    stamp = now()
+    retained = db.articles.update_many(good, {"$set": {
+        "redownload.status": "pending", "redownload.attempts": 0, "redownload.next_attempt": stamp},
+        "$unset": {"redownload.token": "", "redownload.lease_until": "",
+                   "redownload.last_attempt": "", "redownload.error": ""}})
+    ordinary = db.articles.update_many(other, {"$set": {"download.status": "pending",
+        "download.attempts": 0, "download.next_attempt": stamp, "download.error": None},
+        "$unset": {"download.token": "", "download.lease_until": ""}})
+    return retained.matched_count + ordinary.matched_count
+
+
 def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
-    """Attempt at most limit downloads per selected source, oldest first."""
+    """Process ordinary and replacement queues; None means no per-source cap."""
     policy = policy or SitePolicy()
     selected = set(sources or [])
     counts = {}
@@ -1587,15 +1688,16 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
         return names or {None}
 
     def available(names):
-        return all(counts.get(name, 0) < limit for name in names)
+        return limit is None or all(counts.get(name, 0) < limit for name in names)
 
     def record(names):
         for name in names:
             counts[name] = counts.get(name, 0) + 1
 
     def candidates():
-        return db.articles.find(eligible(now(), sources),
-            {"url": 1, "sources": 1, "download.status": 1}).sort("inserted", 1)
+        stamp = now()
+        return db.articles.find({"$or": [eligible(stamp, sources), redownload_eligible(stamp, sources)]},
+            {"url": 1, "sources": 1, "download.status": 1, "redownload.status": 1}).sort("inserted", 1)
 
     query = eligible(now(), sources)
     if dry_run:
@@ -1609,6 +1711,9 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
     db.articles.update_many({**query, "download.attempts": {"$gte": MAX_ATTEMPTS}},
         {"$set": {"download.status": "failed", "download.error": "Attempt limit reached"},
          "$unset": {"download.token": "", "download.lease_until": "", "download.next_attempt": ""}})
+    db.articles.update_many({**redownload_eligible(now(), sources), "redownload.attempts": {"$gte": MAX_ATTEMPTS}},
+        {"$set": {"redownload.status": "failed", "redownload.error": "Attempt limit reached"},
+         "$unset": {"redownload.token": "", "redownload.lease_until": "", "redownload.next_attempt": ""}})
     parse_pending(db, {"sources": {"$in": sources}} if sources else {})
     with download_session() as session:
         # Scan past busy or capped sources; shared articles count once against
@@ -1621,7 +1726,7 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
                     record(names)
                     count += 1
                     progress = True
-            if not progress or (selected and all(counts.get(n, 0) >= limit for n in selected)):
+            if not progress or (limit is not None and selected and all(counts.get(n, 0) >= limit for n in selected)):
                 break
             # Wait briefly for ordinary site cooldowns; long backoffs are
             # deferred to the next invocation.
