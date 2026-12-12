@@ -28,6 +28,7 @@ LEASE = timedelta(minutes=5)
 MAX_ATTEMPTS = 5
 MAX_BYTES = 4 * 1024 * 1024
 TRACKERS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
+BROWSER_HOSTS = {"autosport.com", "www.autosport.com", "nytimes.com", "www.nytimes.com"}
 BBC_HOSTS = {"bbc.com", "www.bbc.com", "bbc.co.uk", "www.bbc.co.uk"}
 BBC_TRACKERS = {"at_medium", "at_campaign", "ocid"}
 HEADERS = {"User-Agent": "Deck/1.0 (article reader)"}
@@ -309,7 +310,7 @@ def downloader_for(url):
     host = urlsplit(url).hostname
     if youtube_video_id(url):
         return YouTubeDownloader()
-    if host in ("autosport.com", "www.autosport.com"):
+    if host in BROWSER_HOSTS:
         return BrowserDownloader()
     if host in BBC_HOSTS:
         return BBCDownloader()
@@ -1440,12 +1441,12 @@ def reparse(db, sources=None, *, dry_run=False, limit=None):
 
 
 def retry_failed(db, sources, *, dry_run=False):
-    """Reset only terminal HTTP 403 records for the browser-enabled Autosport host."""
+    """Reset only terminal HTTP 403 records for browser-enabled hosts."""
     if not sources:
         raise ValueError("Retry requires an explicit source")
     query = {"sources": {"$in": sources}, "download.status": "failed",
              "download.error": "HTTP 403",
-             "url": {"$regex": r"^https?://(?:www\.)?autosport\.com/"}}
+             "url": {"$regex": r"^https?://(?:" + "|".join(map(re.escape, sorted(BROWSER_HOSTS))) + r")(?::[0-9]+)?/"}}
     if dry_run:
         return db.articles.count_documents(query)
     return db.articles.update_many(query, {"$set": {"download.status": "pending",

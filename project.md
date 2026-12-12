@@ -460,7 +460,8 @@ health report and sidebar after success.
 
 ### Optional headed browser downloader
 
-Autosport (`autosport.com`, `www.autosport.com`) uses the reusable
+Autosport (`autosport.com`, `www.autosport.com`) and NYTimes
+(`nytimes.com`, `www.nytimes.com`, including Wirecutter and future feeds) use the reusable
 `BrowserDownloader` transport instead of requests. Install the optional
 system packages `python3-playwright` (from apt.mbligh.org), `chromium`,
 `xvfb` and `xauth` on the downloader host. No bundled browser download, npm
@@ -481,12 +482,13 @@ The host must support Chromium sandboxing (including its user namespace or
 setuid sandbox configuration).
 A missing browser runtime appears as a retryable download error.
 
-Previously terminal Autosport HTTP 403 records can be explicitly requeued:
+Previously terminal browser-enabled HTTP 403 records can be explicitly requeued:
 ```sh
 ./download --source 'Autosport F1' --retry-failed --dry-run
 ./download --source 'Autosport F1' --retry-failed
+./download --source Wirecutter --retry-failed
 ```
-The flag requires an explicit source and resets only matching Autosport 403
+The flag requires an explicit source and resets only matching browser-enabled 403
 failures, leaving successful articles, other errors, other sources, read
 state and article membership intact. The normal per-source download limit
 still applies; subsequent invocations continue processing pending articles.

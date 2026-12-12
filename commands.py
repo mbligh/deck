@@ -14,7 +14,7 @@ def main(command, argv=None):
     if command != "index":
         parser.add_argument("--limit", type=int, default=100, help="Maximum download attempts per source (default: 100)")
         parser.add_argument("--site-config")
-        parser.add_argument("--retry-failed", action="store_true", help="Requeue selected Autosport HTTP 403 failures")
+        parser.add_argument("--retry-failed", action="store_true", help="Requeue selected browser-enabled HTTP 403 failures")
     args = parser.parse_args(argv)
     selected = list(dict.fromkeys(args.sources + args.source))
     if command != "index" and args.limit < 1:
@@ -43,7 +43,7 @@ def main(command, argv=None):
             active = [source.id for source in configured if not selected or source.name in selected]
             if args.retry_failed:
                 reset = pipeline.retry_failed(db, active, dry_run=args.dry_run)
-                print(f"{'Would requeue' if args.dry_run else 'Requeued'} Autosport HTTP 403 failures: {reset}")
+                print(f"{'Would requeue' if args.dry_run else 'Requeued'} browser-enabled HTTP 403 failures: {reset}")
             count = pipeline.download(db, active, dry_run=args.dry_run, limit=args.limit, policy=policy) if active else 0
             print(f"Download attempts: {count}")
         return int(failed)

@@ -14,6 +14,10 @@ class BrowserTests(unittest.TestCase):
         self.assertIsInstance(p.downloader_for(URL), p.BrowserDownloader)
         self.assertIsInstance(p.downloader_for("https://autosport.com/a"), p.BrowserDownloader)
         self.assertIs(type(p.downloader_for("https://autosport.com.evil.test/a")), p.Downloader)
+        for url in ("https://www.nytimes.com/wirecutter/money/a/", "https://www.nytimes.com/2026/12/12/a.html", "http://nytimes.com/a"):
+            self.assertIsInstance(p.downloader_for(url), p.BrowserDownloader)
+        for url in ("https://www.nytimes.com.evil.test/a", "https://notnytimes.com/a"):
+            self.assertIs(type(p.downloader_for(url)), p.Downloader)
         with patch("browser_fetch.subprocess.Popen") as popen:
             with p.download_session() as session:
                 self.assertIsNone(session.deck_browser.process)
@@ -85,3 +89,16 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(p.retry_failed(db, [15]), 0)
         with self.assertRaises(ValueError):
             p.retry_failed(db, [])
+
+    def test_nytimes_retry_scope(self):
+        db = mongomock.MongoClient().deck
+        for url, source in [
+            ("https://www.nytimes.com/wirecutter/a", 158),
+            ("https://nytimes.com/news/a", 158),
+            ("https://www.nytimes.com.evil.test/a", 158),
+            ("https://www.nytimes.com/news/b", 159)]:
+            db.articles.insert_one({"url": url, "sources": [source],
+                "download": {"status": "failed", "error": "HTTP 403", "attempts": 1}})
+        self.assertEqual(p.retry_failed(db, [158], dry_run=True), 2)
+        self.assertEqual(p.retry_failed(db, [158]), 2)
+        self.assertEqual(db.articles.count_documents({"download.status": "failed"}), 2)
