@@ -209,7 +209,7 @@ links, images and tables enabled; comments disabled.
 
 | Site | Special handling |
 | --- | --- |
-| BBC | Exclude iPlayer, Sounds, audio, programmes and /news/videos/ pages; normalize BBC tracking params |
+| BBC | Exclude iPlayer, Sounds, audio, programmes and /news/videos/ pages; normalize BBC tracking params; normalize primary-article single-photo figure cards, discard explicit no-script placeholders, and restore captions/credits beside retained photos after extraction |
 | Bloomberg | Business news RSS feed; reject /news/audio/ and /news/videos/; standard curl fetch |
 | Slashdot | Isolate a unique article div.p story body and use shared normalization; fall back for unusual layouts |
 | The Register | Prefer primary article, use unique main article .bodytext fallback; avoid extracting the homepage/recommendations |
@@ -347,7 +347,8 @@ log the MongoDB code without dumping credentials or raw documents.
 Reparse operates on successful records with stored BSON binary HTML, without
 network downloads. It updates derived formats and parse metadata, preserving
 ordinary raw/download fields. Already-downloaded records are not automatically
-reparsed on a code update. Compact-only converts legacy/v1 raw storage to v2,
+reparsed on a code update. BBC photo cards can be recovered from retained raw
+HTML without fetching the article again; reparse the affected BBC sources. Compact-only converts legacy/v1 raw storage to v2,
 skips v2 records, reports bytes_saved and is resumable. It preserves ordinary
 metadata/cooked/markdown/read state; legacy YouTube is a deliberate exception
 converted to description/thumbnail. Preview and limit can be used to batch

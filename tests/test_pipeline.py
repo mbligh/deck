@@ -687,3 +687,45 @@ class WiredTests(unittest.TestCase):
         p.normalize_inline_figures(soup.article, "figure.asset-embed")
         self.assertEqual(str(soup), original)
 
+
+class BBCFigureTests(unittest.TestCase):
+    def test_bbc_placeholder_cards_and_repeated_captions(self):
+        from dashboard.server import sanitize
+        def figure(name, card="image", placeholder=True):
+            fallback = ('<img aria-label="image unavailable" class="hide-when-no-script" '
+                        'src="/grey-placeholder.png">') if placeholder else ""
+            return (f'<div data-component="image-block"><figure><div><div data-testid="{card}">'
+                    f'{fallback}<img src="/{name}.jpg" alt="{name}" loading="lazy">'
+                    '<span class="Image-styles__CreditStyled-sc-123">Example Agency</span>'
+                    '</div></div><div><figcaption>(Credit: Example Agency)</figcaption></div>'
+                    '</figure></div>')
+        prose = "A long article explains the history and the context of this subject in detail. "
+        sections = [f'<p>Section {i}. {prose * 4}</p>{figure("photo" + str(i), placeholder=i % 2 == 0)}'
+                    for i in range(1, 6)]
+        raw = ('<main><article>' + figure("hero", "hero-image") + ''.join(sections)
+               + '<p>Final section. ' + prose * 4 + '</p></article>'
+               + '<aside>' + figure("related") + '</aside></main>')
+        url = "https://www.bbc.com/culture/article/example"
+        result = p.downloader_for(url).parse_html(p.unpack_raw_html({
+            "raw_html": p.pack_raw_html(raw), "raw_html_encoding": p.RAW_ENCODING}), base_url=url)
+        for output in (result["cooked"], result["markdown"], sanitize(result["cooked"], url)):
+            self.assertNotIn("grey-placeholder", output)
+            self.assertNotIn("related.jpg", output)
+            self.assertEqual(output.count("(Credit: Example Agency)"), 6)
+            self.assertEqual(output.count("https://www.bbc.com/hero.jpg"), 1)
+            self.assertLess(output.index("hero.jpg"), output.index("Section 1"))
+            for i in range(1, 6):
+                self.assertEqual(output.count(f"https://www.bbc.com/photo{i}.jpg"), 1)
+                self.assertLess(output.index(f"Section {i}"), output.index(f"photo{i}.jpg"))
+        self.assertEqual(result["markdown"].count("!["), 6)
+
+    def test_bbc_normalization_rejects_ambiguous_or_mixed_figures(self):
+        for extra in ('<img src="https://example.org/another.jpg">',
+                      '<video></video>', '<p>Unidentified prose</p>',
+                      '<a href="/related">Related link</a>'):
+            soup = p.BeautifulSoup(
+                '<article><figure><div data-testid="image"><img src="https://example.org/photo.jpg">'
+                + extra + '</div><figcaption>Caption</figcaption></figure></article>', "html.parser")
+            original = str(soup)
+            self.assertEqual(p.normalize_bbc_figures(soup.article), {})
+            self.assertEqual(str(soup), original)

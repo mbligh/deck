@@ -72,6 +72,9 @@ class Downloader:
 
 
 class BBCDownloader(Downloader):
+    def parse_html(self, raw, *, base_url=None):
+        return parse_html(raw, bbc_figures=True, base_url=base_url)
+
     def accept_url(self, url):
         path = urlsplit(url).path
         return path != "/iplayer" and not path.startswith(("/iplayer/", "/sounds/", "/audio/", "/programmes/", "/news/videos/"))
@@ -862,8 +865,85 @@ def normalize_inline_figures(article, selector):
             paragraph.insert_after(text)
 
 
+def normalize_bbc_figures(article):
+    """Expose BBC's single-photo cards, ignoring only explicit placeholders."""
+    captions = {}
+    soup = BeautifulSoup("", "html.parser")
+    for figure in article.find_all("figure"):
+        cards = figure.select('[data-testid="hero-image"], [data-testid="image"]')
+        if len(cards) != 1 or figure.find(["video", "audio", "svg", "canvas", "iframe"]):
+            continue
+        card = cards[0]
+        images = [img for img in figure.find_all("img")
+                  if not (img.get("aria-label") == "image unavailable"
+                          and "hide-when-no-script" in img.get("class", []))]
+        if len(images) != 1 or card not in images[0].parents:
+            continue
+        image = images[0]
+        src = image.get("src", "")
+        try:
+            parts = urlsplit(src)
+        except ValueError:
+            continue
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            continue
+        labels = figure.find_all("figcaption")
+        credits = card.select('[class*="Image-styles__CreditStyled"]')
+        if len(labels) > 1 or len(credits) > 1:
+            continue
+        # Do not discard any unidentified text, links, or interactive content.
+        known = labels + credits
+        if any(str(t).strip() and not any(parent is node for parent in t.parents for node in known)
+               for t in figure.find_all(string=True)):
+            continue
+        if any(a not in image.parents and not any(node in a.parents for node in labels)
+               for a in figure.find_all("a")):
+            continue
+        caption = labels[0].get_text(" ", strip=True) if labels else ""
+        credit = credits[0].get_text(" ", strip=True) if credits else ""
+        if credit and credit.casefold() not in caption.casefold():
+            caption = " ".join(filter(None, (caption, credit)))
+        # An image-only paragraph survives Trafilatura's duplicate-text filter;
+        # attaching repeated short credits before extraction can suppress photos.
+        paragraph = soup.new_tag("p")
+        photo = soup.new_tag("img", attrs={"src": src, "alt": image.get("alt", "")})
+        link = image.find_parent("a")
+        if link and figure in link.parents and link.get("href"):
+            anchor = soup.new_tag("a", href=link["href"])
+            anchor.append(photo)
+            paragraph.append(anchor)
+        else:
+            paragraph.append(photo)
+        figure.replace_with(paragraph)
+        if caption:
+            captions[src] = caption
+    return captions
+
+
+def restore_bbc_captions(cooked, captions):
+    """Restore captions only beside photos that survived article extraction."""
+    if not captions:
+        return cooked
+    soup = BeautifulSoup(cooked, "html.parser")
+    for image in soup.find_all(["img", "graphic"]):
+        caption = captions.get(image.get("src"))
+        if not caption:
+            continue
+        paragraph = image.find_parent("p")
+        if paragraph is None or paragraph.get_text(strip=True) or len(paragraph.find_all(["img", "graphic"])) != 1:
+            continue
+        figure = soup.new_tag("figure")
+        for child in list(paragraph.contents):
+            figure.append(child.extract())
+        label = soup.new_tag("figcaption")
+        label.string = caption
+        figure.append(label)
+        paragraph.replace_with(figure)
+    return str(soup)
+
+
 def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
-               inline_figure_selector=None, base_url=None):
+               inline_figure_selector=None, bbc_figures=False, base_url=None):
     # Remove common interactive and visually hidden elements before extraction.
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
@@ -874,8 +954,11 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     normalize_break_paragraphs(soup)
     normalize_paragraphs(soup)
     candidate = primary_article(soup)
+    captions = {}
     if candidate is not None:
         normalize_featured_image(candidate)
+        if bbc_figures:
+            captions = normalize_bbc_figures(candidate)
         if inline_figure_selector:
             normalize_inline_figures(candidate, inline_figure_selector)
         normalize_wrapped_images(candidate)
@@ -897,6 +980,8 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     if not cooked:
         raise ValueError("No article extracted")
     cooked = remove_related_sections(cooked)
+    if captions:
+        cooked = restore_bbc_captions(cooked, captions)
     if candidate is not None and lead_figure_selector:
         cooked = restore_lead_figure(cooked, candidate, lead_figure_selector)
     return cooked_fields(cooked)
