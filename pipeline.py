@@ -129,6 +129,11 @@ class SmithsonianDownloader(Downloader):
         return parse_html(raw, smithsonian_figures=True, base_url=base_url)
 
 
+class NPRDownloader(Downloader):
+    def parse_html(self, raw, *, base_url=None):
+        return parse_html(raw, npr_figures=True, base_url=base_url)
+
+
 class NationalGeographicPhotoDownloader(Downloader):
     """A Photo of the Day carousel represents one selected photograph."""
     def parse_html(self, raw, *, base_url=None):
@@ -275,6 +280,8 @@ def downloader_for(url):
         return GuardianDownloader()
     if host in ("wired.com", "www.wired.com"):
         return WiredDownloader()
+    if host in ("npr.org", "www.npr.org"):
+        return NPRDownloader()
     if host in ("smithsonianmag.com", "www.smithsonianmag.com"):
         return SmithsonianDownloader()
     if host in ("nationalgeographic.com", "www.nationalgeographic.com") and re.fullmatch(
@@ -900,13 +907,15 @@ def restore_lead_figure(cooked, article, selector):
     return str(soup)
 
 
-def normalize_inline_figures(article, selector, *, defer_captions=False):
+def normalize_inline_figures(article, selector, *, defer_captions=False,
+                             caption_selector='figcaption, [data-testid="caption-wrapper"]',
+                             source_transform=None):
     """Expose explicitly identified single-photo figures without layout wrappers."""
     soup = BeautifulSoup("", "html.parser")
     deferred = {}
     for figure in article.select(selector):
         images = figure.find_all("img")
-        captions = figure.select('figcaption, [data-testid="caption-wrapper"]')
+        captions = figure.select(caption_selector)
         if len(images) != 1 or len(captions) > 1:
             continue
         image = images[0]
@@ -916,8 +925,10 @@ def normalize_inline_figures(article, selector, *, defer_captions=False):
         caption = captions[0] if captions else None
         caption_text = caption.get_text(" ", strip=True) if caption else ""
         # Do not flatten a mixed-content figure, video, or gallery.
-        if figure.get_text(" ", strip=True) != caption_text or figure.find(["video", "audio", "svg", "canvas"]):
+        if figure.get_text(" ", strip=True) != caption_text or figure.find(["video", "audio", "svg", "canvas", "iframe"]):
             continue
+        if source_transform is not None:
+            src = source_transform(src)
         paragraph = soup.new_tag("p")
         photo = soup.new_tag("img", attrs={"src": src, "alt": image.get("alt", "")})
         link = image.find_parent("a")
@@ -1047,7 +1058,8 @@ def restore_photo_captions(cooked, captions):
 
 
 def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
-               inline_figure_selector=None, bbc_figures=False, smithsonian_figures=False, base_url=None):
+               inline_figure_selector=None, bbc_figures=False, smithsonian_figures=False,
+               npr_figures=False, base_url=None):
     # Remove common interactive and visually hidden elements before extraction.
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
@@ -1059,6 +1071,44 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     normalize_paragraphs(soup)
     candidate = primary_article(soup)
     captions = normalize_substack_figures(soup)
+    npr_aliases = {}
+    if npr_figures:
+        # NPR wraps article photos (including linked book covers) in divs
+        # containing picture/source elements and separate credits. Normalize
+        # only the marked story body, never the surrounding recommendations.
+        bodies = soup.select("article.story #storytext")
+        if len(bodies) == 1:
+            for card in bodies[0].select("div.bucketwrap.image"):
+                for control in card.select(".credit-caption .hide-caption"):
+                    control.decompose()
+                # NPR repeats the credit inside a caption and in a sibling
+                # span for responsive layouts. Remove only exact duplicates.
+                seen = set()
+                for credit in card.select(".credit-caption .credit"):
+                    label = credit.get_text(" ", strip=True)
+                    if label and label in seen:
+                        credit.decompose()
+                    seen.add(label)
+
+            def npr_image_source(src):
+                # Brightspot serves WebP even when the query names a TIFF
+                # original. Trafilatura checks the filename extension, not
+                # the response format. Use a temporary format hint and restore
+                # the exact publisher URL before creating either output.
+                try:
+                    parts = urlsplit(src)
+                except ValueError:
+                    return src
+                if (parts.scheme in ("https", "http") and parts.hostname == "npr.brightspotcdn.com" and
+                        "/format/webp/" in parts.path and not parts.fragment):
+                    alias = src + "#deck.webp"
+                    npr_aliases[alias] = src
+                    return alias
+                return src
+
+            captions.update(normalize_inline_figures(
+                bodies[0], "div.bucketwrap.image", defer_captions=True,
+                caption_selector=".credit-caption", source_transform=npr_image_source))
     if smithsonian_figures:
         # Longform pages put responsive hero duplicates in main, and the
         # actual article outside main. Only normalize its marked body.
@@ -1098,6 +1148,12 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     cooked = remove_related_sections(cooked)
     if captions:
         cooked = restore_photo_captions(cooked, captions)
+    if npr_aliases:
+        extracted = BeautifulSoup(cooked, "html.parser")
+        for photo in extracted.find_all(["img", "graphic"]):
+            if photo.get("src") in npr_aliases:
+                photo["src"] = npr_aliases[photo["src"]]
+        cooked = str(extracted)
     if candidate is not None and lead_figure_selector:
         cooked = restore_lead_figure(cooked, candidate, lead_figure_selector)
     return cooked_fields(cooked)

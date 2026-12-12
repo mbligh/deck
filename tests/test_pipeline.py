@@ -849,3 +849,68 @@ class SmithsonianFigureTests(unittest.TestCase):
             self.assertIn("Third caption", output)
             self.assertEqual(output.count("Photographer B"), 2)
         self.assertIs(type(p.downloader_for("https://smithsonianmag.com.evil.test/story")), p.Downloader)
+
+
+class NPRFigureTests(unittest.TestCase):
+    def test_story_photo_wrappers_survive_extraction_and_compaction(self):
+        from dashboard.server import sanitize
+        prose = ("The story includes several illustrations alongside the text. "
+                 "The author describes the subjects and explains their significance. ") * 4
+        raw = f"""<html><body><main>
+        <article class="story"><h1>Illustrated story</h1>
+        <div id="storytext" class="storytext">
+          <div class="bucketwrap image x-large">
+            <div class="imagewrap"><picture><source srcset="/wide.webp">
+              <img src="/lead.jpg?size=large&amp;format=webp" alt="Lead image"></picture></div>
+            <div class="credit-caption"><div class="caption">Lead caption. <b class="credit">Example Publisher</b>
+              <b class="hide-caption">hide caption</b></div>
+              <button class="toggle-caption">toggle caption</button><span class="credit">Example Publisher</span></div></div>
+          <p>Introduction. {prose}</p>
+          <div class="bucketwrap image small">
+            <div class="imagewrap"><a href="/book"><picture><img src="https://npr.brightspotcdn.com/dims3/default/format/webp/?url=cover.tiff" alt="Book cover"></picture></a></div>
+            <div class="credit-caption"><span class="credit">Example Publisher</span></div></div>
+          <p>Further details. {prose}</p>
+          <div class="bucketwrap image small">
+            <div class="imagewrap"><picture><img data-src="/third.jpg" alt="Third image"></picture></div>
+            <div class="credit-caption"><span class="credit">Example Publisher</span></div></div>
+          <p>Conclusion. {prose}</p>
+        </div></article>
+        <article class="recommended-story"><div class="bucketwrap image">
+          <picture><img src="/unrelated.jpg"></picture></div></article>
+        </main></body></html>"""
+        url = "https://www.npr.org/2026/01/01/example"
+        adapter = p.downloader_for(url)
+        self.assertIsInstance(adapter, p.NPRDownloader)
+        self.assertIsInstance(p.downloader_for("https://npr.org/story"), p.NPRDownloader)
+        self.assertIs(type(p.downloader_for("https://npr.org.evil.test/story")), p.Downloader)
+        for stored in (raw, p.unpack_raw_html({
+                "raw_html": p.pack_raw_html(raw), "raw_html_encoding": p.RAW_ENCODING})):
+            result = adapter.parse_html(stored, base_url=url)
+            for output in (result["cooked"], result["markdown"], sanitize(result["cooked"], url)):
+                for photo in ("https://www.npr.org/lead.jpg", "https://npr.brightspotcdn.com/dims3/default/format/webp/?url=cover.tiff", "https://www.npr.org/third.jpg"):
+                    self.assertEqual(output.count(photo), 1)
+                self.assertNotIn("unrelated.jpg", output)
+                self.assertNotIn("hide caption", output)
+                self.assertNotIn("toggle caption", output)
+                self.assertNotIn("#deck.webp", output)
+                self.assertIn("Lead image", output)
+                self.assertIn("Lead caption.", output)
+                self.assertEqual(output.count("Example Publisher"), 3)
+                self.assertLess(output.index("lead.jpg"), output.index("Introduction."))
+                self.assertLess(output.index("Introduction."), output.index("cover.tiff"))
+                self.assertLess(output.index("cover.tiff"), output.index("Further details."))
+                self.assertLess(output.index("Further details."), output.index("third.jpg"))
+            self.assertIn("size=large&format=webp", result["markdown"])
+
+    def test_mixed_content_and_multiple_images_not_flattened(self):
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup("""<div id="storytext">
+            <div class="bucketwrap image"><img src="https://example.org/one.jpg">
+              <img src="https://example.org/two.jpg"></div>
+            <div class="bucketwrap image"><img src="https://example.org/one.jpg">
+              <div>Unidentified content</div><div class="credit-caption">Credit</div></div>
+            </div>""", "html.parser")
+        before = str(soup)
+        self.assertEqual(p.normalize_inline_figures(soup, "div.bucketwrap.image",
+            defer_captions=True, caption_selector=".credit-caption"), {})
+        self.assertEqual(str(soup), before)
