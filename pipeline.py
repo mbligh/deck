@@ -16,7 +16,7 @@ import warnings
 from contextlib import contextmanager
 import browser_fetch
 
-from bs4 import BeautifulSoup, Tag, NavigableString, MarkupResemblesLocatorWarning
+from bs4 import BeautifulSoup, Tag, NavigableString, Comment, MarkupResemblesLocatorWarning
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 import requests
@@ -748,6 +748,47 @@ def normalize_paragraphs(soup):
         node.append(paragraph)
 
 
+def normalize_mixed_paragraphs(soup):
+    """Wrap prose runs between block siblings without splitting inline markup.
+
+    Legacy pages often start a paragraph directly in a div/main after a
+    byline, then use explicit p tags for subsequent paragraphs. Trafilatura
+    can drop the leading text and extract each loose link as a new paragraph.
+    """
+    containers = {"body", "main", "article", "section", "div", "blockquote", "center"}
+    phrasing = INLINE_TAGS | {"font", "tt"}
+    blocks = containers | set("p h1 h2 h3 h4 h5 h6 ul ol dl pre hr table figure header address".split())
+    for node in soup.find_all(list(containers)):
+        if node.find_parent(["p", "pre", "code", "table", "a", "span", "label", "nav", "header", "footer", "h1", "h2", "h3", "h4", "h5", "h6"]):
+            continue
+        children = list(node.contents)
+        if not any(isinstance(child, Tag) and child.name in blocks for child in children):
+            continue
+        run = []
+
+        def wrap():
+            # Require actual unwrapped text, not just a group of links,
+            # icons, images, whitespace or comments.
+            if not any(isinstance(child, NavigableString) and
+                       not isinstance(child, Comment) and child.strip()
+                       for child in run):
+                return
+            paragraph = soup.new_tag("p")
+            run[0].insert_before(paragraph)
+            for child in run:
+                paragraph.append(child.extract())
+
+        for child in children:
+            if isinstance(child, NavigableString) or (
+                    isinstance(child, Tag) and child.name in phrasing and
+                    all(descendant.name in phrasing for descendant in child.find_all(True))):
+                run.append(child)
+            else:
+                wrap()
+                run = []
+        wrap()
+
+
 def normalize_break_paragraphs(soup):
     """Turn legacy double-BR paragraph separators into semantic paragraphs."""
     containers = {"body", "main", "article", "section", "div", "td", "blockquote", "font", "center"}
@@ -1175,8 +1216,10 @@ def restore_photo_captions(cooked, captions):
 def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
                inline_figure_selector=None, bbc_figures=False, smithsonian_figures=False,
                npr_figures=False, base_url=None):
+    # Use an HTML parser that closes legacy implicitly closed paragraphs,
+    # including nested p tags introduced by older raw-HTML cleanup.
+    soup = BeautifulSoup(raw, "lxml")
     # Remove common interactive and visually hidden elements before extraction.
-    soup = BeautifulSoup(raw, "html.parser")
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()
     normalize_lazy_images(soup)
@@ -1184,6 +1227,7 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     normalize_image_tables(soup)
     normalize_break_paragraphs(soup)
     normalize_paragraphs(soup)
+    normalize_mixed_paragraphs(soup)
     candidate = primary_article(soup)
     captions = normalize_substack_figures(soup)
     npr_aliases = {}

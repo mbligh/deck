@@ -336,6 +336,67 @@ class QueueTests(unittest.TestCase):
         self.assertIn("</a>.", result["cooked"])
         self.assertEqual(result["cooked"].count("The final quoted paragraph"), 1)
 
+    def test_mixed_block_and_inline_prose(self):
+        from bs4 import BeautifulSoup
+        raw = b"""<html><body><main><h1>A feature article</h1>
+          <div class="FeatureByline">By <b>A Writer</b><br>Today</br></div>
+          The first paragraph introduces an important topic and describes the
+          <a href="/old">old scheduler</a>
+          attempt, the <a href="/new">new scheduler</a>, and <i>how</i>
+          a task runs. The next example is <em>pre</em>emption, not two words.
+          <p>The second paragraph contains further details about the topic.
+          <p>The third paragraph contains the final conclusions.</main></body></html>"""
+        # Exercise both a fresh response and the legacy storage parser,
+        # which serializes omitted closing p tags as nested p elements.
+        stored = p.unpack_raw_html({"raw_html": p.pack_raw_html(raw),
+                                    "raw_html_encoding": p.RAW_ENCODING})
+        for page in (raw, stored):
+            for url in ("https://lwn.net/Articles/example/", "https://example.com/article"):
+                with self.subTest(stored=page is stored, url=url):
+                    result = p.downloader_for(url).parse_html(page, base_url=url)
+                    soup = BeautifulSoup(result["cooked"], "html.parser")
+                    paragraph = soup.find("a", href=p.absolute_reference("/old", url)).find_parent("p")
+                    self.assertEqual(" ".join(paragraph.get_text().split()),
+                        "The first paragraph introduces an important topic and describes the "
+                        "old scheduler attempt, the new scheduler, and how a task runs. "
+                        "The next example is preemption, not two words.")
+                    self.assertEqual(len(paragraph.find_all("a")), 2)
+                    self.assertEqual(paragraph.i.text, "how")
+                    self.assertEqual(" ".join(paragraph.find_next_sibling("p").get_text().split()),
+                                     "The second paragraph contains further details about the topic.")
+                    self.assertEqual(" ".join(paragraph.find_next_sibling("p").find_next_sibling("p").get_text().split()),
+                                     "The third paragraph contains the final conclusions.")
+                    markdown = " ".join(result["markdown"].split())
+                    self.assertIn("old scheduler](", markdown)
+                    self.assertIn(") attempt,", markdown)
+                    self.assertIn("*how* a task", markdown)
+                    self.assertIn("*pre*emption,", markdown)
+
+    def test_mixed_paragraph_normalization_preserves_structure(self):
+        from bs4 import BeautifulSoup
+        raw = """<main><div>Byline</div>First <a href="/x">link</a>,
+          <em>formatted</em> text.<p>Existing paragraph.</p>
+          Between <span>blocks</span>.<ul><li>List item</li></ul>
+          <pre>  exact spacing
+  stays</pre><figure><img src="/photo.jpg"></figure>
+          <div><a href="/a">One</a> <a href="/b">Two</a></div>
+          <table><tr><td><div>Cell <b>text</b><p>Cell paragraph</p></div></td></tr></table>
+          <div class="caption">A <em>caption</em></div></main>"""
+        soup = BeautifulSoup(raw, "lxml")
+        untouched = [str(soup.select_one(selector)) for selector in
+                     ("ul", "pre", "figure", "table", ".caption", 'div:has(> a[href="/a"])')]
+        p.normalize_mixed_paragraphs(soup)
+        paragraphs = soup.main.find_all("p", recursive=False)
+        self.assertEqual(len(paragraphs), 3)
+        self.assertEqual(" ".join(paragraphs[0].get_text().split()), "First link, formatted text.")
+        self.assertEqual(paragraphs[1].text, "Existing paragraph.")
+        self.assertEqual(paragraphs[2].get_text().strip(), "Between blocks.")
+        self.assertEqual(untouched, [str(soup.select_one(selector)) for selector in
+                         ("ul", "pre", "figure", "table", ".caption", 'div:has(> a[href="/a"])')])
+        before = str(soup)
+        p.normalize_mixed_paragraphs(soup)
+        self.assertEqual(str(soup), before)
+
     def test_clean_paragraphs(self):
         result = p.parse_html(b"<article><button>Share</button><p>Save</p><p>Real <a>article</a> text.</p></article>")
         self.assertIn("Real", result["cooked"])

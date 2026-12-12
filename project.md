@@ -180,7 +180,9 @@ discarded rather than stored as blobs.
 ### Generic article extraction
 
 Prefer robust generic fixes over new site-specific rules. BeautifulSoup
-preprocesses HTML, then Trafilatura runs with favor_precision, formatting,
+preprocesses HTML using the lxml HTML parser to recover implicitly closed
+paragraphs (including nested legacy paragraphs in stored raw HTML), then
+Trafilatura runs with favor_precision, formatting,
 links, images and tables enabled; comments disabled.
 
 - Remove navigation, footer, aside, interactive and aria-hidden/visually-hidden
@@ -193,6 +195,11 @@ links, images and tables enabled; comments disabled.
 - Normalize inline-only div.p and consecutive BR paragraph boundaries,
   including legacy FONT wrappers, retaining inline links, punctuation,
   whitespace and existing structured content.
+- Wrap runs of bare text and inline markup in semantic paragraphs when mixed
+  with block siblings, such as an unwrapped introduction after a byline.
+  Keep existing block boundaries, inline whitespace and punctuation; do not
+  join separate paragraphs or wrap link/image-only groups, preformatted code
+  or table contents. Applies across publishers and during offline reparse.
 - Prefer an unambiguous primary semantic article inside main with sufficient
   prose; disambiguate peer articles with a unique H1. Generic fallback is the
   cleaned full page. Normalize clear single lead images and simple captionless
