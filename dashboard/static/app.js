@@ -318,6 +318,7 @@ async function showSourceHealth() {
     document.body.append(dialog);
     dialog.showModal();
     let rows = [], sorted = "name", direction = 1;
+    const deleting = new Set(), deleted = new Set();
     const columns = [
         ["name", "Source"], ["diagnosis", "Diagnosis"], ["total", "Indexed"],
         ["succeeded", "Available"], ["queue", "Queued"], ["retry", "Retry"],
@@ -339,7 +340,7 @@ async function showSourceHealth() {
         head.append(header); table.append(head);
         const tbody = element("tbody");
         const q = filter.value.toLowerCase();
-        const visible = rows.filter(r => (!problems.checked || r.diagnosis !== "Available" || r.index.status !== "succeeded")
+        const visible = rows.filter(r => !deleted.has(r.id) && (!problems.checked || r.diagnosis !== "Available" || r.index.status !== "succeeded")
             && JSON.stringify(r).toLowerCase().includes(q));
         visible.sort((a, b) => {
             const x = value(a, sorted), y = value(b, sorted);
@@ -368,14 +369,40 @@ async function showSourceHealth() {
                     if (r.last_download_attempt) td.append(element("div", "Last attempt: " + dateLabel(r.last_download_attempt), "meta"));
                 } else {
                     td.textContent = value(r, key);
-                    if (key === "name") td.append(element("div", r.folder, "meta"));
+                    if (key === "name") {
+                        const remove = element("button", "Delete", "health-delete");
+                        remove.setAttribute("aria-label", "Delete feed " + r.name);
+                        remove.disabled = deleting.has(r.id);
+                        remove.onclick = async () => {
+                            if (deleting.has(r.id) || deleted.has(r.id) ||
+                                !window.confirm("Remove subscription to " + r.name + "? Downloaded articles will be kept.")) return;
+                            deleting.add(r.id);
+                            render();
+                            try {
+                                const response = await fetch("/api/source-action", {method: "POST",
+                                    headers: {"Content-Type": "application/json"},
+                                    body: JSON.stringify({id: r.id, action: "delete"})});
+                                const result = await response.json();
+                                if (!response.ok) throw new Error(result.error || "HTTP " + response.status);
+                                deleted.add(r.id);
+                                rows = rows.filter(row => row.id !== r.id);
+                                await loadSources(null, true);
+                            } catch (err) {
+                                window.alert(err.message);
+                            } finally {
+                                deleting.delete(r.id);
+                                render();
+                            }
+                        };
+                        td.append(element("div", r.folder, "meta"), remove);
+                    }
                 }
                 tr.append(td);
             }
             tbody.append(tr);
         }
         table.append(tbody);
-        body.replaceChildren(element("div", visible.length + " / " + rows.length + " sources", "meta"), table);
+        body.replaceChildren(element("div", visible.length + " / " + rows.filter(r => !deleted.has(r.id)).length + " sources", "meta"), table);
     }
     async function load() {
         refresh.disabled = true;

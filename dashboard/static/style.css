@@ -89,3 +89,6 @@ a { color: #86b9eb; }
 .health-body td:nth-child(9) { min-width: 220px; }
 .health-body td:nth-child(10) { min-width: 140px; }
 
+
+.health-delete { margin-top: 4px; padding: 2px 7px; border: 1px solid var(--edge); color: #e6a5a5; }
+.health-delete:disabled { opacity: .5; cursor: default; }

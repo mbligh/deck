@@ -442,3 +442,6 @@ dry runs never write telemetry. Older sources are unknown until indexed again.
 An empty feed requires a successful index and all feeds successfully returning
 zero entries; no stored articles alone does not establish that a feed is empty.
 The health API is GET /api/source-health. It neither fetches nor retries feeds.
+The dialog provides a confirmed Delete action per subscription using the existing
+source-action API; it preserves historical articles/read state and refreshes the
+health report and sidebar after success.
