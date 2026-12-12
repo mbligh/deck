@@ -219,6 +219,7 @@ links, images and tables enabled; comments disabled.
 | The Register | Prefer primary article, use unique main article .bodytext fallback; avoid extracting the homepage/recommendations |
 | Guardian | Recover missing unique lead figure from explicitly marked article media, preserving caption/credit |
 | Wired | Recover lead image and normalize inline asset figures; reject paths ending in -coupon(s), -promo-code(s), -coupon-code(s), -discount-code(s), ignoring case/query/trailing slash |
+| Smithsonian | Normalize single-photo figures in the uniquely marked article body (even when it lies outside main); restore captions and credits after extraction, excluding responsive banner duplicates |
 | National Geographic | Photo of the Day detail pages select the unique carousel photograph matching the page image metadata; preserve its title, alt text, caption and credit without neighboring slides |
 | XKCD | Numbered comics retain the unique static comic image and hover-text caption; ambiguous/interactive comics fail extraction instead of returning footer text |
 | YouTube | Recognized watch, shorts, live, embed and youtu.be video URLs use RSS description text and an i.ytimg.com thumbnail reference, not player HTML. Mark available during indexing; convert queued/legacy records without network fetch, remove raw HTML and preserve membership/read state |

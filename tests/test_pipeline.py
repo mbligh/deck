@@ -814,3 +814,38 @@ class NationalGeographicPhotoTests(unittest.TestCase):
             result = p.downloader_for(url).parse_html(raw, base_url=url)
         self.assertEqual(result, {"cooked": "fallback"})
         generic.assert_called_once_with(raw, base_url=url)
+
+class SmithsonianFigureTests(unittest.TestCase):
+    def test_longform_figures_outside_main_and_duplicate_hero(self):
+        from dashboard.server import sanitize
+        prose = ("This gallery introduces the wildlife and the photographers who "
+                 "captured it. The photographs illustrate different habitats. ") * 4
+        raw = f"""<html><body>
+        <main class="main-hero"><img src="/hero-mobile.jpg"><img src="/hero-desktop.jpg"></main>
+        <article class="main-content longform-article"><div class="articleWrap">
+          <figure class="article-image lead-article-image"><img src="/hero.jpg" alt="Hero photo">
+            <figcaption>Lead caption<br><span class="credit">Photographer A</span></figcaption></figure>
+          <p>Intro. {prose}</p>
+          <figure class="article-image center"><img data-src="/second.jpg" alt="Second photo">
+            <figcaption>Second caption <span class="credit">Photographer B</span></figcaption></figure>
+          <p>Further details. {prose}</p>
+          <figure class="article-image center"><img src="/third.jpg" alt="Third photo">
+            <figcaption>Third caption <span class="credit">Photographer B</span></figcaption></figure>
+        </div><aside><img src="/unrelated.jpg"></aside></article></body></html>"""
+        url = "https://www.smithsonianmag.com/science-nature/example/"
+        adapter = p.downloader_for(url)
+        self.assertIsInstance(adapter, p.SmithsonianDownloader)
+        result = adapter.parse_html(raw, base_url=url)
+        for output in (result["cooked"], result["markdown"], sanitize(result["cooked"], url)):
+            for photo in ("hero.jpg", "second.jpg", "third.jpg"):
+                self.assertEqual(output.count("https://www.smithsonianmag.com/" + photo), 1)
+            for unwanted in ("hero-mobile.jpg", "hero-desktop.jpg", "unrelated.jpg"):
+                self.assertNotIn(unwanted, output)
+            self.assertLess(output.index("hero.jpg"), output.index("Lead caption"))
+            self.assertLess(output.index("Lead caption"), output.index("Intro."))
+            self.assertLess(output.index("Intro."), output.index("second.jpg"))
+            self.assertLess(output.index("second.jpg"), output.index("Second caption"))
+            self.assertLess(output.index("Further details."), output.index("third.jpg"))
+            self.assertIn("Third caption", output)
+            self.assertEqual(output.count("Photographer B"), 2)
+        self.assertIs(type(p.downloader_for("https://smithsonianmag.com.evil.test/story")), p.Downloader)

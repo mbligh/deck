@@ -124,6 +124,11 @@ class WiredDownloader(Downloader):
                           base_url=base_url)
 
 
+class SmithsonianDownloader(Downloader):
+    def parse_html(self, raw, *, base_url=None):
+        return parse_html(raw, smithsonian_figures=True, base_url=base_url)
+
+
 class NationalGeographicPhotoDownloader(Downloader):
     """A Photo of the Day carousel represents one selected photograph."""
     def parse_html(self, raw, *, base_url=None):
@@ -270,6 +275,8 @@ def downloader_for(url):
         return GuardianDownloader()
     if host in ("wired.com", "www.wired.com"):
         return WiredDownloader()
+    if host in ("smithsonianmag.com", "www.smithsonianmag.com"):
+        return SmithsonianDownloader()
     if host in ("nationalgeographic.com", "www.nationalgeographic.com") and re.fullmatch(
             r"/photo-of-the-day/photo/[^/]+/?", urlsplit(url).path):
         return NationalGeographicPhotoDownloader()
@@ -893,9 +900,10 @@ def restore_lead_figure(cooked, article, selector):
     return str(soup)
 
 
-def normalize_inline_figures(article, selector):
+def normalize_inline_figures(article, selector, *, defer_captions=False):
     """Expose explicitly identified single-photo figures without layout wrappers."""
     soup = BeautifulSoup("", "html.parser")
+    deferred = {}
     for figure in article.select(selector):
         images = figure.find_all("img")
         captions = figure.select('figcaption, [data-testid="caption-wrapper"]')
@@ -921,9 +929,13 @@ def normalize_inline_figures(article, selector):
             paragraph.append(photo)
         figure.replace_with(paragraph)
         if caption_text:
-            text = soup.new_tag("p")
-            text.string = caption_text
-            paragraph.insert_after(text)
+            if defer_captions:
+                deferred[src] = caption_text
+            else:
+                text = soup.new_tag("p")
+                text.string = caption_text
+                paragraph.insert_after(text)
+    return deferred
 
 
 def normalize_bbc_figures(article):
@@ -1035,7 +1047,7 @@ def restore_photo_captions(cooked, captions):
 
 
 def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
-               inline_figure_selector=None, bbc_figures=False, base_url=None):
+               inline_figure_selector=None, bbc_figures=False, smithsonian_figures=False, base_url=None):
     # Remove common interactive and visually hidden elements before extraction.
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
@@ -1047,6 +1059,14 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     normalize_paragraphs(soup)
     candidate = primary_article(soup)
     captions = normalize_substack_figures(soup)
+    if smithsonian_figures:
+        # Longform pages put responsive hero duplicates in main, and the
+        # actual article outside main. Only normalize its marked body.
+        bodies = soup.select("article.main-content .articleWrap")
+        if len(bodies) == 1 and bodies[0].select("figure.article-image"):
+            captions.update(normalize_inline_figures(
+                bodies[0], "figure.article-image", defer_captions=True))
+            candidate = bodies[0]
     if candidate is not None:
         normalize_featured_image(candidate)
         if bbc_figures:
@@ -1059,7 +1079,11 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
             str(node), output_format="html", favor_precision=True, include_formatting=True,
             include_links=True, include_images=True, include_tables=True,
             include_comments=False)
-        return cooked if cooked and BeautifulSoup(cooked, "html.parser").get_text(strip=True) else None
+        if not cooked:
+            return None
+        extracted = BeautifulSoup(cooked, "html.parser")
+        return cooked if extracted.get_text(strip=True) or any(
+            img.get("src") in captions for img in extracted.find_all(["img", "graphic"])) else None
 
     cooked = extract(candidate) if candidate is not None else None
     if not cooked and fallback_selector:
