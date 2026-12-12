@@ -336,15 +336,24 @@ test("refresh re-bases pagination and avoids duplicates when new rows displace o
 
 test("All articles explains unsubscribed articles and shared memberships in each view", () => {
     const {context} = setup();
-    context.breakdown = {total:586, total_all:2000, total_bookmarked:7,
+    context.breakdown = {total:347, total_all:1760, total_bookmarked:8,
         archived:{count:246, all_count:250, bookmark_count:2},
         overlap:{count:7, all_count:10, bookmark_count:1}};
     assert.equal(vm.runInContext("totalCountTitle(breakdown)", context),
-        "347 in subscribed feeds − 7 duplicate feed memberships + 246 from unsubscribed feeds = 586 unique articles");
+        "347 in subscribed feeds = 347 total (340 unique articles; 7 shared feed memberships); 246 from unsubscribed feeds excluded");
     vm.runInContext('viewMode = "all"', context);
     assert.equal(vm.runInContext("totalCountTitle(breakdown)", context),
-        "1760 in subscribed feeds − 10 duplicate feed memberships + 250 from unsubscribed feeds = 2000 unique articles");
+        "1760 in subscribed feeds = 1760 total (1750 unique articles; 10 shared feed memberships); 250 from unsubscribed feeds excluded");
     vm.runInContext('viewMode = "bookmarked"', context);
     assert.equal(vm.runInContext("totalCountTitle(breakdown)", context),
-        "6 in subscribed feeds − 1 duplicate feed memberships + 2 from unsubscribed feeds = 7 unique articles");
+        "6 in subscribed feeds + 2 bookmarked from unsubscribed feeds = 8 total (7 unique articles; 1 shared feed membership)");
+});
+
+test("a newly nonempty feed is visible immediately after counts change", () => {
+    const {context,source,folder,count} = setup();
+    source.hidden = folder.hidden = true;
+    context.applyCounts(countData(3));
+    assert.equal(count.textContent,3);
+    assert.equal(source.hidden,false);
+    assert.equal(folder.hidden,false);
 });

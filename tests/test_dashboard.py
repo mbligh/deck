@@ -27,7 +27,7 @@ class DashboardTest(unittest.TestCase):
         self.data = DashboardData(self.db)
 
     def test_sources_and_list(self):
-        self.assertEqual(self.data.sources()["total"], 1)
+        self.assertEqual(self.data.sources()["total"], 2)
         self.assertEqual(len(self.data.list([1, 2], 0)["articles"]), 1)
         self.assertEqual(self.data.list([999], 0)["articles"], [])
         row = self.data.list([], 0)["articles"][0]
@@ -55,7 +55,35 @@ class DashboardTest(unittest.TestCase):
         for key, total in (("count", "total"), ("all_count", "total_all"),
                            ("bookmark_count", "total_bookmarked")):
             memberships = sum(s[key] for g in counts["groups"] for s in g["sources"])
-            self.assertEqual(counts[total], memberships + counts["archived"][key] - counts["overlap"][key])
+            self.assertEqual(counts[total], memberships + (counts["archived"][key] if total == "total_bookmarked" else 0))
+        self.assertEqual((counts["total"], counts["total_all"], counts["total_bookmarked"]), (2, 3, 3))
+        expected = {"unread": {str(self.id)}, "all": {str(self.id), str(mixed)},
+                    "bookmarked": {str(self.id), str(archived)}}
+        for view, ids in expected.items():
+            with self.subTest(view=view):
+                self.assertEqual({r["id"] for r in self.data.list([], 0, view=view)["articles"]}, ids)
+                refresh = self.data.refresh([], view, 500)
+                self.assertEqual({r["id"] for r in refresh["articles"]}, ids)
+                self.assertEqual(refresh["counts"], counts)
+        for view in ("unread", "all"):
+            self.assertEqual(self.data.list([retired_id], 0, view=view)["articles"], [])
+            self.assertEqual(self.data.refresh([retired_id], view, 500)["articles"], [])
+        # An archived unread article must not be marked by global unread.
+        self.data.change_read({"action": "all", "sources": [], "view": "unread"})
+        self.assertFalse(self.data.detail(str(archived))["read"])
+        self.assertTrue(self.data.detail(str(self.id))["read"])
+        # Empty catalog: only bookmarked articles are shown and counted.
+        for source in (1, 2):
+            self.data.change_source(source, "delete")
+        counts = self.data.sources()
+        self.assertEqual((counts["total"], counts["total_all"], counts["total_bookmarked"]), (0, 0, 2))
+        for view in ("unread", "all"):
+            self.assertEqual(self.data.list([], 0, view=view)["articles"], [])
+            self.assertEqual(self.data.refresh([], view, 500)["articles"], [])
+        self.assertEqual({r["id"] for r in self.data.list([], 0, view="bookmarked")["articles"]},
+                         {str(self.id), str(archived)})
+        self.data.change_read({"action": "all", "sources": [], "view": "bookmarked"})
+        self.assertTrue(self.data.detail(str(archived))["read"])
 
     def test_background_refresh_read_only_and_independent_of_interactive_lock(self):
         # Allocate only the preexisting article's sequence; the poll must not
@@ -82,8 +110,8 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(errors, [])
         result = results[0]
         self.assertEqual(result["counts"]["total"], 1)
-        self.assertEqual(result["counts"]["total_all"], 2)
-        self.assertEqual(result["counts"]["total_bookmarked"], 1)
+        self.assertEqual(result["counts"]["total_all"], 3)
+        self.assertEqual(result["counts"]["total_bookmarked"], 2)
         self.assertEqual([r["id"] for r in result["articles"]], [str(new_id)])
         self.assertFalse(result["articles"][0]["read"])
         self.assertNotIn("raw_html", result["articles"][0])
@@ -111,7 +139,7 @@ class DashboardTest(unittest.TestCase):
                 row["download"] = {"status": status}
             identifier = self.db.articles.insert_one(row).inserted_id
             self.assertIsNone(self.data.detail(str(identifier)))
-        self.assertEqual(self.data.sources()["total"], 1)
+        self.assertEqual(self.data.sources()["total"], 2)
         bbc = next(s for g in self.data.sources()["groups"] for s in g["sources"] if s["name"] == "BBC")
         self.assertEqual(bbc["count"], 1)
         self.assertEqual(len(self.data.list([], 0)["articles"]), 1)
@@ -167,7 +195,7 @@ class DashboardTest(unittest.TestCase):
             self.assertTrue(rows[0]["read"])
         self.assertEqual(self.data.list([999], 0, view="bookmarked")["articles"], [])
         counts = self.data.sources()
-        self.assertEqual((counts["total"], counts["total_all"], counts["total_bookmarked"]), (0, 1, 1))
+        self.assertEqual((counts["total"], counts["total_all"], counts["total_bookmarked"]), (0, 2, 2))
         self.assertTrue(all(s["bookmark_count"] == 1 for g in counts["groups"] for s in g["sources"]))
         other = DashboardData(self.db, user="other")
         self.assertFalse(other.detail(article)["bookmarked"])
@@ -263,7 +291,7 @@ class DashboardTest(unittest.TestCase):
                     discover.assert_called_once_with("ifixit")
                 with urlopen(base + "/api/refresh?source=1&view=unread&limit=1") as response:
                     refresh = json.load(response)
-                    self.assertEqual(refresh["counts"]["total"], 1)
+                    self.assertEqual(refresh["counts"]["total"], 2)
                     self.assertEqual(refresh["articles"][0]["id"], str(self.id))
                 with self.assertRaises(HTTPError) as invalid_refresh:
                     urlopen(base + "/api/refresh?limit=0")
@@ -302,7 +330,7 @@ class DashboardTest(unittest.TestCase):
                     self.assertEqual(len(json.load(response)["articles"]), 1)
                 req = Request(base + "/api/bookmark", data=json.dumps({"id": str(self.id), "bookmarked": True}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
                 with urlopen(req) as response:
-                    self.assertEqual(json.load(response)["total_bookmarked"], 1)
+                    self.assertEqual(json.load(response)["total_bookmarked"], 2)
                 with urlopen(base + "/api/articles?view=bookmarked") as response:
                     self.assertTrue(json.load(response)["articles"][0]["bookmarked"])
                 with urlopen(base + "/api/articles?view=all") as response:
@@ -339,7 +367,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(self.data.sources()["total"], 0)
         self.assertTrue(DashboardData(self.db).detail(str(self.id))["read"])
         self.data.change_read({"id": str(self.id), "read": False})
-        self.assertEqual(self.data.sources()["total"], 1)
+        self.assertEqual(self.data.sources()["total"], 2)
         self.data.change_read({"action": "all", "sources": [1]})
         self.assertTrue(self.data.detail(str(self.id))["read"])
         late = self.db.articles.insert_one({"sources": [1], "time": datetime(2000, 1, 1), "download": {"status": "succeeded"}}).inserted_id

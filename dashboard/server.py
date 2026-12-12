@@ -133,8 +133,8 @@ class DashboardData:
                 self.db.bookmarks.delete_one(key)
             return self.sources()
 
-    def sources(self, *, snapshot=None):
-        configured = deck.configured_sources(self.db)
+    def sources(self, *, snapshot=None, configured=None):
+        configured = deck.configured_sources(self.db) if configured is None else configured
         active = {source.id for source in configured}
         with self.read_lock if snapshot is None else nullcontext():
             rows, states, bookmarks = snapshot if snapshot is not None else (
@@ -142,21 +142,19 @@ class DashboardData:
             counts, all_counts, bookmark_counts = {}, {}, {}
             archived = dict.fromkeys(("count", "all_count", "bookmark_count"), 0)
             overlap = archived.copy()
-            unread = total_bookmarked = 0
             for row in rows:
                 names = active.intersection(row.get("sources", []))
                 bookmarked = row["_id"] in bookmarks
                 is_unread = not self.read_state.is_read(row, states)
-                # Match the sidebar's active sources; keep unique article totals
-                # separately from historical-only rows and shared memberships.
+                # Count feed memberships, not distinct articles, for the
+                # sidebar total. Track historical-only rows and shared
+                # memberships for the tooltip and archived bookmarks.
                 breakdown = archived if not names else overlap
                 extra = 1 if not names else len(names) - 1
                 breakdown["all_count"] += extra
                 if bookmarked:
-                    total_bookmarked += 1
                     breakdown["bookmark_count"] += extra
                 if is_unread:
-                    unread += 1
                     breakdown["count"] += extra
                 for name in names:
                     all_counts[name] = all_counts.get(name, 0) + 1
@@ -174,7 +172,9 @@ class DashboardData:
         order = sorted(groups.values(), key=lambda g: (
             DEFAULT_SECTIONS.index(g["name"]) if g["name"] in DEFAULT_SECTIONS else len(DEFAULT_SECTIONS),
             g["name"].casefold()))
-        return {"total": unread, "total_all": len(rows), "total_bookmarked": total_bookmarked, "groups": order,
+        return {"total": sum(counts.values()), "total_all": sum(all_counts.values()),
+                "total_bookmarked": sum(bookmark_counts.values()) + archived["bookmark_count"],
+                "groups": order,
                 "archived": archived, "overlap": overlap,
                 "sections": [g["name"] for g in order],
                 "source_names": catalog.source_names(self.db)}
@@ -341,7 +341,18 @@ class DashboardData:
                 names = body.get("sources", [])
                 if not isinstance(names, list) or not all(type(n) is int and n > 0 for n in names):
                     raise ValueError("Invalid sources")
-                self.read_state.mark_all(rows, set(names))
+                active = {r["_id"] for r in self.db.subscriptions.find({}, {"_id": 1})}
+                selected = active.intersection(names) if names else active
+                if selected:
+                    self.read_state.mark_all(rows, selected)
+                # Global bookmark view includes archived bookmarks, but
+                # never mark unrelated hidden archive articles as read.
+                if not names and body.get("view") == "bookmarked":
+                    bookmarks = self.bookmarked_ids()
+                    for row in rows:
+                        if row["_id"] in bookmarks and not active.intersection(row.get("sources", [])):
+                            for name, seq in row.get("read_seq", {}).items():
+                                self.read_state.set(int(name), seq, True)
             else:
                 identifier = body.get("id")
                 read = body.get("read")
@@ -354,24 +365,31 @@ class DashboardData:
                     self.read_state.set(int(name), seq, read)
             return self.sources()
 
-    def list(self, sources, offset, view_read=False, *, view=None, snapshot=None, limit=None):
+    def list(self, sources, offset, view_read=False, *, view=None, snapshot=None, limit=None, active=None):
         limit = ARTICLE_PAGE_SIZE if limit is None else limit
         # Keep old clients' view_read parameter working.
         view = view if view is not None else ("all" if view_read else "unread")
         if view not in ("unread", "all", "bookmarked"):
             raise ValueError("Invalid article view")
         query = dict(VISIBLE_ARTICLES)
-        if sources:
-            query["sources"] = {"$in": sources}
+        selected = set(sources)
+        if view != "bookmarked":
+            # Global All/Unread and explicit source filters exclude articles
+            # that have no active subscription (including an empty catalog).
+            if active is None:
+                active = {r["_id"] for r in self.db.subscriptions.find({}, {"_id": 1})}
+            selected = active.intersection(selected) if sources else active
+            query["sources"] = {"$in": list(selected)}
+        elif sources:
+            query["sources"] = {"$in": list(selected)}
         # Project before sorting: raw/cooked HTML can exceed Atlas's sort memory cap.
         with self.read_lock if snapshot is None else nullcontext():
             rows, states, bookmarks = snapshot if snapshot is not None else (
                 *self.read_state.snapshot(), self.bookmarked_ids())
             by_id = {row["_id"]: row for row in rows}
             if view != "all" or snapshot is not None:
-                selected = set(sources)
                 ids = [row["_id"] for row in reversed(rows)
-                       if (not selected or selected.intersection(row.get("sources", [])))
+                       if ((view == "bookmarked" and not sources) or selected.intersection(row.get("sources", [])))
                        and (row["_id"] in bookmarks if view == "bookmarked" else view == "all" or not self.read_state.is_read(row, states))]
                 query["_id"] = {"$in": ids[offset:offset + limit + 1]}
                 offset = 0
@@ -391,8 +409,10 @@ class DashboardData:
         if not 1 <= limit <= 100000 or view not in ("all", "unread", "bookmarked"):
             raise ValueError("Invalid refresh request")
         snapshot = (*self.read_state.snapshot(allocate=False), self.bookmarked_ids())
-        return {"counts": self.sources(snapshot=snapshot),
-                **self.list(sources, 0, view=view, snapshot=snapshot, limit=limit)}
+        configured = deck.configured_sources(self.db)
+        return {"counts": self.sources(snapshot=snapshot, configured=configured),
+                **self.list(sources, 0, view=view, snapshot=snapshot, limit=limit,
+                            active={source.id for source in configured})}
 
     def detail(self, identifier):
         if not ObjectId.is_valid(identifier):

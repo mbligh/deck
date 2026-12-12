@@ -62,11 +62,14 @@ function viewTotal(data) {
 function totalCountTitle(data) {
     const archived = viewCount(data.archived || {}) || 0;
     const overlap = viewCount(data.overlap || {}) || 0;
-    const memberships = viewTotal(data) - archived + overlap;
-    const parts = [memberships + " in subscribed feeds"];
-    if (overlap) parts.push("− " + overlap + " duplicate feed memberships");
-    if (archived) parts.push("+ " + archived + " from unsubscribed feeds");
-    return parts.join(" ") + " = " + viewTotal(data) + " unique articles";
+    const included = viewMode === "bookmarked" ? archived : 0;
+    const total = viewTotal(data);
+    const parts = [total - included + " in subscribed feeds"];
+    if (included) parts.push("+ " + included + " bookmarked from unsubscribed feeds");
+    let title = parts.join(" ") + " = " + total + " total";
+    if (overlap) title += " (" + (total - overlap) + " unique articles; " + overlap + " shared feed membership" + (overlap === 1 ? "" : "s") + ")";
+    if (archived && viewMode !== "bookmarked") title += "; " + archived + " from unsubscribed feeds excluded";
+    return title;
 }
 function applyCounts(data) {
     lastCounts = data;
@@ -79,6 +82,12 @@ function applyCounts(data) {
             b.title = totalCountTitle(data);
         } else if (b.hasAttribute("data-feed")) count.textContent = counts.get(b.sourceNames[0]) ?? 0;
     }
+    // Reveal newly nonempty feeds/folders; keep zero-count visibility deferred
+    // until normal navigation so the active feed doesn't disappear mid-read.
+    for (const b of sources.querySelectorAll(".source[data-feed]"))
+        if (viewMode === "all" || Number(b.querySelector(".count").textContent) > 0) b.hidden = false;
+    for (const folder of sources.querySelectorAll("details.feed-folder"))
+        if (Array.from(folder.querySelectorAll(".source[data-feed]")).some(b => !b.hidden)) folder.hidden = false;
 }
 function writeState(path, body) {
     refreshGeneration++;
@@ -136,7 +145,7 @@ function bookmarkButton(id, bookmarked) {
 }
 
 async function markSourcesRead(names) {
-    await writeRead({action: "all", sources: names});
+    await writeRead({action: "all", sources: names, view: viewMode});
     let refreshDetail = false;
     for (const item of articles.querySelectorAll(".item")) {
         if (names.length && !item.articleSources.some(name => names.includes(name))) continue;
@@ -580,12 +589,6 @@ async function refreshArticles() {
         // Never apply a response for a superseded list or a concurrent mutation.
         if (generation !== refreshGeneration || loadingList || crossingFeed || pendingWrites) return;
         applyCounts(data.counts);
-        // Reveal newly nonempty feeds/folders; keep zero-count visibility deferred
-        // until normal navigation so the active feed doesn't disappear mid-read.
-        for (const b of sources.querySelectorAll(".source[data-feed]"))
-            if (viewMode === "all" || Number(b.querySelector(".count").textContent) > 0) b.hidden = false;
-        for (const folder of sources.querySelectorAll("details.feed-folder"))
-            if (Array.from(folder.querySelectorAll(".source[data-feed]")).some(b => !b.hidden)) folder.hidden = false;
         const known = new Map(rows.map(row => [row.articleId, row]));
         // Keep existing DOM nodes, including the selected and session-read rows.
         // Insert new rows at their publication/insertion order, not arrival order.
