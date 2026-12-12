@@ -120,3 +120,54 @@ class ReparseTests(unittest.TestCase):
         for encoding in ("unknown", pipeline.RAW_ENCODING):
             with self.assertRaises((ValueError, OSError, EOFError)):
                 pipeline.unpack_raw_html({"raw_html": b"not gzip", "raw_html_encoding": encoding})
+
+    def test_inline_images_stripped_preserving_image_references(self):
+        raw = b'''<article><img src="data:image/png;base64,AAAA" data-src="/real.jpg">
+          <picture><source srcset="data:image/png;base64,BBBB 1x, /large.jpg 2x">
+            <img src="/fallback.jpg" data-srcset="/small.jpg 1x, data:image/jpeg;base64,CCCC 2x"></picture>
+          <img src="DATA:IMAGE/JPEG;base64,DDDD" alt="Embedded">
+          <a href="https://example.com/photo.jpg">Link</a>
+          <script type="application/json">{"body":"data:image/png;base64,keep"}</script>
+          </article>'''
+        packed = pipeline.pack_raw_html(raw)
+        cleaned = pipeline.unpack_raw_html({"raw_html": packed,
+                                            "raw_html_encoding": pipeline.RAW_ENCODING})
+        soup = pipeline.BeautifulSoup(cleaned, "html.parser")
+        self.assertNotIn("src", soup.img.attrs)
+        self.assertEqual(soup.img["data-src"], "/real.jpg")
+        self.assertEqual(soup.source["srcset"], "/large.jpg 2x")
+        self.assertEqual(soup.picture.img["data-srcset"], "/small.jpg 1x")
+        self.assertNotIn("src", soup.find_all("img")[-1].attrs)
+        self.assertEqual(soup.a["href"], "https://example.com/photo.jpg")
+        self.assertIn("data:image/png;base64,keep", soup.script.string)
+        pipeline.normalize_lazy_images(soup)
+        self.assertEqual(soup.img["src"], "/real.jpg")
+
+    def test_v1_compaction_strips_image_payload_and_skips_v2(self):
+        import gzip
+        raw = b'<article><p>Article</p><img src="data:image/png;base64,AAAA"></article>'
+        old = gzip.compress(raw, mtime=0)
+        self.db.articles.update_one({}, {"$set": {
+            "raw_html": old, "raw_html_encoding": pipeline.LEGACY_RAW_ENCODING,
+            "cooked": "<p>Existing</p>", "markdown": "Existing"}})
+        before = self.db.articles.find_one()
+        self.assertEqual(pipeline.unpack_raw_html(before), raw)
+        self.assertEqual(pipeline.compact_raw_html(self.db, dry_run=True)["preview"], 1)
+        self.assertEqual(self.db.articles.find_one(), before)
+        self.assertEqual(pipeline.compact_raw_html(self.db)["compacted"], 1)
+        after = self.db.articles.find_one()
+        self.assertEqual(after["raw_html_encoding"], pipeline.RAW_ENCODING)
+        self.assertNotIn(b"data:image/", pipeline.unpack_raw_html(after))
+        for key in ("download", "parse", "cooked", "markdown"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(pipeline.compact_raw_html(self.db)["compacted"], 0)
+
+    def test_clean_v1_keeps_existing_gzip(self):
+        import gzip
+        packed = gzip.compress(self.raw, mtime=0)
+        self.db.articles.update_one({}, {"$set": {
+            "raw_html": packed, "raw_html_encoding": pipeline.LEGACY_RAW_ENCODING}})
+        counts = pipeline.compact_raw_html(self.db)
+        self.assertEqual(counts["bytes_saved"], 0)
+        self.assertEqual(self.db.articles.find_one()["raw_html"], packed)
+

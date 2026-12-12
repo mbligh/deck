@@ -625,7 +625,7 @@ def absolute_reference(value, base_url):
         return value
 
 
-def absolutize_srcset(value, base_url):
+def srcset_candidates(value):
     # Srcset URLs run to whitespace (commas can occur inside URLs, especially
     # data URLs). Trailing commas terminate a candidate; descriptors run to
     # the next separator. Preserve descriptors and existing separators.
@@ -639,9 +639,9 @@ def absolutize_srcset(value, base_url):
         end = i
         while end > start and value[end - 1] == ",":
             end -= 1
-        if end > start:
-            spans.append((start, end))
         if end != i:
+            if end > start:
+                spans.append((start, end, i))
             continue
         depth = 0
         while i < len(value):
@@ -654,7 +654,13 @@ def absolutize_srcset(value, base_url):
             elif char == ")" and depth:
                 depth -= 1
             i += 1
-    for start, end in reversed(spans):
+        if end > start:
+            spans.append((start, end, i))
+    return spans
+
+
+def absolutize_srcset(value, base_url):
+    for start, end, _ in reversed(srcset_candidates(value)):
         value = value[:start] + absolute_reference(value[start:end], base_url) + value[end:]
     return value
 
@@ -905,11 +911,32 @@ def cooked_fields(cooked):
 
 
 
-RAW_ENCODING = "gzip-clean-html-v1"
+LEGACY_RAW_ENCODING = "gzip-clean-html-v1"
+RAW_ENCODING = "gzip-clean-html-v2"
+
+
+def strip_inline_image_payloads(soup):
+    """Drop embedded image URLs, leaving external and lazy-loading references intact."""
+    for node in soup.find_all(True):
+        for attr in ("src", "data-src", "data-original", "data-lazy-src", "href",
+                     "data-href", "poster", "background", "xlink:href"):
+            value = node.get(attr)
+            if isinstance(value, str) and value.lstrip().lower().startswith("data:image/"):
+                del node[attr]
+        for attr in ("srcset", "data-srcset", "imagesrcset"):
+            value = node.get(attr)
+            if not isinstance(value, str) or "data:image/" not in value.lower():
+                continue
+            candidates = [value[start:stop].rstrip(", \t\r\n") for start, end, stop in srcset_candidates(value)
+                          if not value[start:end].lower().startswith("data:image/")]
+            if candidates:
+                node[attr] = ", ".join(candidates)
+            else:
+                del node[attr]
 
 
 def pack_raw_html(raw):
-    """Retain HTML structure and JSON data, not executable code or CSS."""
+    """Retain HTML structure and JSON data, not executable code, CSS or inline images."""
     soup = BeautifulSoup(raw, "html.parser")
     for node in soup.find_all("script"):
         mime = (node.get("type") or "").split(";", 1)[0].strip().lower()
@@ -917,6 +944,7 @@ def pack_raw_html(raw):
             node.decompose()
     for node in soup.find_all("style"):
         node.decompose()
+    strip_inline_image_payloads(soup)
     # UTF-8 serialization updates any original charset declaration.
     return gzip.compress(soup.encode("utf-8"), compresslevel=6, mtime=0)
 
@@ -926,7 +954,7 @@ def unpack_raw_html(article):
     encoding = article.get("raw_html_encoding")
     if encoding is None:
         return raw  # Legacy uncompressed BSON binary.
-    if encoding != RAW_ENCODING:
+    if encoding not in (LEGACY_RAW_ENCODING, RAW_ENCODING):
         raise ValueError("Unknown stored HTML encoding")
     with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
         decoded = stream.read(4 * MAX_BYTES + 1)
@@ -938,7 +966,8 @@ def unpack_raw_html(article):
 def compact_raw_html(db, sources=None, *, dry_run=False, limit=None):
     """Shrink legacy HTML in place without changing derived content or read state."""
     query = {"download.status": "succeeded", "raw_html": {"$type": "binData"},
-             "raw_html_encoding": {"$exists": False}}
+             "$or": [{"raw_html_encoding": {"$exists": False}},
+                     {"raw_html_encoding": LEGACY_RAW_ENCODING}]}
     if sources:
         query["sources"] = {"$in": sources}
     stages = [{"$match": query}, {"$project": {"url": 1, "inserted": 1}},
@@ -951,18 +980,24 @@ def compact_raw_html(db, sources=None, *, dry_run=False, limit=None):
             counts["preview"] += 1
             continue
         article = db.articles.find_one({"_id": candidate["_id"], **query},
-                                       {"url": 1, "raw_html": 1, "download": 1, "summary": 1})
+                                       {"url": 1, "raw_html": 1, "raw_html_encoding": 1,
+                                        "download": 1, "summary": 1})
         if article is None:
             counts["changed"] += 1
             continue
         try:
             guard = {"_id": article["_id"], "download": article["download"],
-                     "raw_html_encoding": {"$exists": False}}
+                     "raw_html_encoding": article.get("raw_html_encoding", {"$exists": False})}
             if youtube_video_id(article["url"]):
                 result = store_youtube(db, article, guard)
                 saved = len(article["raw_html"])
             else:
-                packed = pack_raw_html(article["raw_html"])
+                raw = unpack_raw_html(article)
+                if article.get("raw_html_encoding") == LEGACY_RAW_ENCODING and b"data:image/" not in raw.lower():
+                    # The existing gzip is already clean; avoid recompression.
+                    packed = article["raw_html"]
+                else:
+                    packed = pack_raw_html(raw)
                 result = db.articles.update_one(guard, {"$set": {
                     "raw_html": packed, "raw_html_encoding": RAW_ENCODING}})
                 saved = len(article["raw_html"]) - len(packed)

@@ -206,16 +206,17 @@ not downloaded and no video is embedded.
 
 ### Raw HTML storage compaction
 
-New downloads strip executable scripts and inline style blocks, preserving JSON
-script data (including JSON-LD and application/json), markup, attributes and
-noscript fallbacks. The cleaned UTF-8 HTML is gzip-compressed into BSON binary
-`raw_html` with `raw_html_encoding: gzip-clean-html-v1`. Readers decompress
-with a bounded output size; legacy records without the encoding field remain
-readable. The stored source is not an exact HTTP-response archive.
+New downloads strip executable scripts, inline style blocks and embedded
+`data:image/` URLs in HTML attributes, preserving JSON script data (including
+JSON-LD and application/json), external/lazy-loading image references,
+markup and noscript fallbacks. The cleaned UTF-8 HTML is gzip-compressed into
+BSON binary `raw_html` with `raw_html_encoding: gzip-clean-html-v2`. Readers
+decompress with a bounded output size; v1 gzip and legacy uncompressed records
+remain readable. The stored source is not an exact HTTP-response archive.
 
-Run `./reparse --all --compact-only` to migrate legacy records without any
-network downloads or article extraction. This is resumable and skips already
-compressed records; use `--dry-run` or `--limit N` to preview or batch it.
+Run `./reparse --all --compact-only` to migrate legacy and v1 records without
+network downloads or article extraction. This is resumable and skips v2 records;
+use `--dry-run` or `--limit N` to preview or batch it.
 Ordinary article metadata, cooked HTML, Markdown and read state are untouched.
 Deploy the updated parser to all workers before starting compaction.
 
