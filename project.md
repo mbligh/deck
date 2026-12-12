@@ -194,8 +194,10 @@ links, images and tables enabled; comments disabled.
   whitespace and existing structured content.
 - Prefer an unambiguous primary semantic article inside main with sufficient
   prose; disambiguate peer articles with a unique H1. Generic fallback is the
-  cleaned full page. Normalize clear single lead/wrapped inline images in the
-  primary article without changing multi-image or captioned figures.
+  cleaned full page. Normalize clear single lead images and simple captionless
+  figures (including direct and linked Ghost CMS image cards) into image
+  paragraphs in the primary article, without changing multi-image, captioned
+  or mixed-content figures.
 - Conservatively strip recognized trailing recommendation sections (Related
   topics, More from, More on, Read more about, You may also be interested in,
   etc.) only with evidence of link/list/image boilerplate, preserving
@@ -413,3 +415,4 @@ issues.
 Keep this document synchronized with substantive architectural, schema and
 operational changes; prefer updating the relevant section over appending
 contradictory historical implementation notes.
+

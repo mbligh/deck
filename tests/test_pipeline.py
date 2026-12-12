@@ -519,10 +519,31 @@ class WrappedImageTests(unittest.TestCase):
         self.assertNotIn("unrelated.jpg", result["cooked"])
         self.assertLess(result["cooked"].index("first.jpg"), result["cooked"].index("second.jpg"))
 
+    def test_direct_and_linked_ghost_image_cards(self):
+        prose = ("The article contains useful illustrations and explains how they relate "
+                 "to the subject in enough detail to identify the main article. ") * 3
+        raw = f"""<main><article class="gh-article post"><h1>Illustrated story</h1>
+          <div class="gh-content gh-canvas is-body"><p>{prose}</p>
+          <figure class="kg-card kg-image-card"><a href="/details">
+            <img class="kg-image" src="/linked.png" alt="Linked illustration"></a></figure>
+          <p>{prose} A second illustration follows.</p>
+          <figure class="kg-card kg-image-card">
+            <img class="kg-image" src="/direct.png" alt="Direct illustration"></figure>
+          <p>{prose} The conclusion follows.</p></div></article>
+          <article class="gh-card post"><figure><img src="/unrelated.png"></figure>
+          <p>Related story.</p></article></main>"""
+        result = p.parse_html(raw, base_url="https://example.com/story")
+        for field in ("cooked", "markdown"):
+            self.assertIn("https://example.com/linked.png", result[field])
+            self.assertIn("https://example.com/direct.png", result[field])
+            self.assertNotIn("unrelated.png", result[field])
+            self.assertLess(result[field].index("linked.png"), result[field].index("direct.png"))
+        self.assertIn("Direct illustration", result["cooked"])
+
     def test_caption_and_multiple_images_untouched(self):
         soup = p.BeautifulSoup('<article><figure><div><img src="/a.jpg"></div>'
             '<figcaption>Caption</figcaption></figure><figure><div><img src="/b.jpg">'
-            '<img src="/c.jpg"></div></figure></article>', "html.parser")
+            '<img src="/c.jpg"></div></figure><figure><img src="/d.jpg"><video></video></figure></article>', "html.parser")
         original = str(soup)
         p.normalize_wrapped_images(soup.article)
         self.assertEqual(str(soup), original)
@@ -665,3 +686,4 @@ class WiredTests(unittest.TestCase):
         original = str(soup)
         p.normalize_inline_figures(soup.article, "figure.asset-embed")
         self.assertEqual(str(soup), original)
+

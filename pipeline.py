@@ -766,13 +766,13 @@ def normalize_featured_image(article):
 
 
 def normalize_wrapped_images(article):
-    """Expose single, captionless images hidden in figure layout wrappers."""
+    """Expose simple captionless figures as image paragraphs for extraction."""
     for figure in article.find_all("figure"):
         images = figure.find_all("img")
         if len(images) != 1 or figure.get_text(strip=True):
             continue
         image = images[0]
-        if not image.get("src") or image.parent is figure:
+        if not image.get("src"):
             continue
         if any(tag.name not in {"div", "span", "a", "img", "figcaption"}
                for tag in figure.find_all(True)):
@@ -1197,5 +1197,6 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
             # deferred to the next invocation.
             time.sleep(min(policy.default, 3))
     return count
+
 
 
