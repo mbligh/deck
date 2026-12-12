@@ -228,7 +228,11 @@ links, images and tables enabled; comments disabled.
   cleaned full page. Normalize clear single lead images and simple captionless
   figures (including direct and linked Ghost CMS image cards) into image
   paragraphs in the primary article, without changing multi-image, captioned
-  or mixed-content figures.
+  or mixed-content figures. Recover missing unique direct-child lead images
+  before substantive prose: captioned single-image figures or standalone images
+  with descriptive alt text. Preserve captions and avoid duplicate responsive
+  variants. A unique headline and unambiguous lead image can qualify a short
+  or image-only article without substantial prose.
 - Recognize explicitly marked Substack newsletter bodies (including custom
   domains), normalize single-photo cards and multi-photo galleries into
   ordered image paragraphs, and restore captions after extraction. Preserve
