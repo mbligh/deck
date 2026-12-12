@@ -84,7 +84,7 @@ class BBCDownloader(Downloader):
         return path != "/iplayer" and not path.startswith(("/iplayer/", "/sounds/", "/audio/", "/programmes/", "/news/videos/"))
 
 
-class FTCurlDownloader(Downloader):
+class DefaultCurlDownloader(Downloader):
     def fetch(self, url, session, deadline):
         return fetch_curl(url, deadline, user_agent=None)
 
@@ -388,8 +388,8 @@ def downloader_for(url):
     host = urlsplit(url).hostname
     if youtube_video_id(url):
         return YouTubeDownloader()
-    if host and host.endswith('.ft.com') and urlsplit(url).scheme == 'https':
-        return FTCurlDownloader()
+    if host and host.endswith(('.ft.com', '.economist.com')) and urlsplit(url).scheme == 'https':
+        return DefaultCurlDownloader()
     if host in LWN_HOSTS:
         return LWNDownloader()
     if host in BROWSER_HOSTS:
@@ -1072,7 +1072,37 @@ def restore_lead_figure(cooked, article, selector):
     figures = article.select(selector)
     if len(figures) != 1:
         return cooked
-    images = figures[0].find_all("img")
+    return restore_figure(cooked, figures[0])
+
+
+def generic_lead_figure(article):
+    """Select a unique, captioned direct-child photo before the article prose."""
+    first_prose = next((p for p in article.find_all("p")
+                        if not p.find_parent(["header", "figure"]) and len(p.get_text(strip=True)) >= 40), None)
+    if first_prose is None:
+        return None
+    figures = []
+    for node in article.descendants:
+        if node is first_prose:
+            break
+        if getattr(node, "name", None) != "figure" or node.parent is not article:
+            continue
+        # Multiple early figures are ambiguous, even if only one is captioned.
+        figures.append(node)
+    if len(figures) != 1:
+        return None
+    figure = figures[0]
+    captions = figure.find_all("figcaption")
+    if (len(figure.find_all("img")) != 1 or len(captions) != 1 or
+            not captions[0].get_text(strip=True) or
+            figure.get_text(" ", strip=True) != captions[0].get_text(" ", strip=True) or
+            figure.find(["video", "audio", "svg", "canvas", "iframe"])):
+        return None
+    return figure
+
+
+def restore_figure(cooked, figure_node):
+    images = figure_node.find_all("img")
     if len(images) != 1:
         return cooked
     image = images[0]
@@ -1099,7 +1129,7 @@ def restore_lead_figure(cooked, article, selector):
     # Publishers may duplicate a caption for desktop/mobile. Retain one copy
     # only when all non-empty captions agree, including the photograph credit.
     captions = {" ".join(c.get_text(" ", strip=True).split())
-                for c in figures[0].find_all("figcaption")}
+                for c in figure_node.find_all("figcaption")}
     captions.discard("")
     if len(captions) == 1:
         caption = soup.new_tag("figcaption")
@@ -1276,6 +1306,7 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     normalize_paragraphs(soup)
     normalize_mixed_paragraphs(soup)
     candidate = primary_article(soup)
+    generic_lead = generic_lead_figure(candidate) if candidate is not None and not lead_figure_selector else None
     captions = normalize_substack_figures(soup)
     npr_aliases = {}
     if npr_figures:
@@ -1362,6 +1393,8 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
         cooked = str(extracted)
     if candidate is not None and lead_figure_selector:
         cooked = restore_lead_figure(cooked, candidate, lead_figure_selector)
+    elif generic_lead is not None:
+        cooked = restore_figure(cooked, generic_lead)
     return cooked_fields(cooked)
 
 
