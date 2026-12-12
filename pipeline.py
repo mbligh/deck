@@ -774,7 +774,10 @@ def primary_article(soup):
     paragraphs = [p.get_text(" ", strip=True) for p in candidate.find_all("p")
                   if p.find_parent("article") is candidate]
     if sum(len(p) for p in paragraphs) < 200:
-        return None
+        # Image-led articles may have little or no prose. Require a unique
+        # headline plus an unambiguous standalone lead, not an image-only teaser.
+        if len(candidate.find_all("h1")) != 1 or generic_lead_figure(candidate) is None:
+            return None
     return candidate
 
 
@@ -1076,22 +1079,31 @@ def restore_lead_figure(cooked, article, selector):
 
 
 def generic_lead_figure(article):
-    """Select a unique, captioned direct-child photo before the article prose."""
+    """Select a unique direct-child lead photo before substantive article prose."""
     first_prose = next((p for p in article.find_all("p")
                         if not p.find_parent(["header", "figure"]) and len(p.get_text(strip=True)) >= 40), None)
-    if first_prose is None:
-        return None
     figures = []
     for node in article.descendants:
         if node is first_prose:
             break
-        if getattr(node, "name", None) != "figure" or node.parent is not article:
+        if getattr(node, "name", None) not in ("figure", "img") or node.parent is not article:
             continue
         # Multiple early figures are ambiguous, even if only one is captioned.
         figures.append(node)
     if len(figures) != 1:
         return None
     figure = figures[0]
+    if figure.name == "img":
+        # Standalone images must carry descriptive alt text and a real source.
+        if not figure.get("alt", "").strip() or figure.get("role") in ("presentation", "none"):
+            return None
+        try:
+            parts = urlsplit(figure.get("src", ""))
+        except ValueError:
+            return None
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
+        return figure
     captions = figure.find_all("figcaption")
     if (len(figure.find_all("img")) != 1 or len(captions) != 1 or
             not captions[0].get_text(strip=True) or
@@ -1102,7 +1114,7 @@ def generic_lead_figure(article):
 
 
 def restore_figure(cooked, figure_node):
-    images = figure_node.find_all("img")
+    images = [figure_node] if figure_node.name == "img" else figure_node.find_all("img")
     if len(images) != 1:
         return cooked
     image = images[0]
@@ -1381,7 +1393,13 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     elif not cooked:
         cooked = extract(soup)
     if not cooked:
-        raise ValueError("No article extracted")
+        # Only recover image-only content from an unambiguous primary article,
+        # not from a failed full-page extraction of arbitrary page chrome.
+        if generic_lead is None or candidate is None or len(candidate.find_all("h1")) != 1:
+            raise ValueError("No article extracted")
+        cooked = restore_figure("<html><body></body></html>", generic_lead)
+        if not BeautifulSoup(cooked, "html.parser").find("img"):
+            raise ValueError("No article extracted")
     cooked = remove_related_sections(cooked)
     if captions:
         cooked = restore_photo_captions(cooked, captions)
