@@ -242,6 +242,15 @@ JSON POSTs, with bounded request size.
   Lists are newest publication first with insertion time and ID tie-breakers;
   500 items per page, then Load More. All articles and each folder/source
   have selectable lists. Sidebar counts represent the active view (unread, bookmarked or all).
+- While the dashboard is open, a 60-second asynchronous refresh checks Atlas
+  for newly available articles and updated counts. It reveals newly nonempty
+  sources/folders and merges the current view's loaded article prefix in
+  publication order without resetting the reader, selection, or session-read
+  rows. Pagination is rebased against the server and deduplicated. Slow or
+  failed checks do not interrupt navigation; overlapping polls and stale
+  replies after navigation or read/bookmark writes are discarded. The poll
+  reads projected metadata only and does not hold the interactive read lock
+  or allocate read sequences; the next foreground request allocates as usual.
 - Reader displays allowlisted reconstructed cooked HTML or legacy parse.html;
   if missing, shows RSS summary and parse-status notice. The original
   article link opens separately. Never serve raw_html. Relative image URLs
@@ -277,6 +286,7 @@ Main API routes:
 | Method/path | Purpose |
 | --- | --- |
 | GET /api/sources | Folder/source ID/name map and unread, all and bookmark counts, including historical labels |
+| GET /api/refresh?source=17&view=unread&limit=500 | Read-only background sidebar counts and current sorted article prefix |
 | GET /api/articles?source=17&offset=0&view=unread | Paginated metadata list with read/bookmarked flags; view=unread/all/bookmarked; repeat source for folder-wide filter (legacy view_read supported) |
 | GET /api/articles/{article_id} | Sanitized reader content, metadata, parse status and read/bookmarked flags |
 | POST /api/discover | Search/direct discovery of available feeds |

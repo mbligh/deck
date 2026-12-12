@@ -7,6 +7,7 @@ import sys
 import threading
 import re
 import xml.etree.ElementTree as ET
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -89,10 +90,15 @@ def plain(value):
 
 
 def article_meta(row):
+    def sort_stamp(value):
+        if not isinstance(value, datetime.datetime):
+            return None
+        return (value if value.tzinfo else value.replace(tzinfo=datetime.timezone.utc)).timestamp()
     date = row.get("time") or row.get("inserted")
     return {"id": str(row["_id"]), "title": plain(row.get("title")) or "(Untitled)",
             "summary": plain(row.get("summary")), "sources": row.get("sources", []),
             "url": safe_url(row.get("url")),
+            "sort_time": sort_stamp(row.get("time")), "sort_inserted": sort_stamp(row.get("inserted")),
             "date": (date if date.tzinfo else date.replace(tzinfo=datetime.timezone.utc)).isoformat() if isinstance(date, datetime.datetime) else None}
 
 
@@ -127,10 +133,10 @@ class DashboardData:
                 self.db.bookmarks.delete_one(key)
             return self.sources()
 
-    def sources(self):
-        with self.read_lock:
-            rows, states = self.read_state.snapshot()
-            bookmarks = self.bookmarked_ids()
+    def sources(self, *, snapshot=None):
+        with self.read_lock if snapshot is None else nullcontext():
+            rows, states, bookmarks = snapshot if snapshot is not None else (
+                *self.read_state.snapshot(), self.bookmarked_ids())
             counts, all_counts, bookmark_counts = {}, {}, {}
             unread = total_bookmarked = 0
             for row in rows:
@@ -334,7 +340,8 @@ class DashboardData:
                     self.read_state.set(int(name), seq, read)
             return self.sources()
 
-    def list(self, sources, offset, view_read=False, *, view=None):
+    def list(self, sources, offset, view_read=False, *, view=None, snapshot=None, limit=None):
+        limit = ARTICLE_PAGE_SIZE if limit is None else limit
         # Keep old clients' view_read parameter working.
         view = view if view is not None else ("all" if view_read else "unread")
         if view not in ("unread", "all", "bookmarked"):
@@ -343,25 +350,35 @@ class DashboardData:
         if sources:
             query["sources"] = {"$in": sources}
         # Project before sorting: raw/cooked HTML can exceed Atlas's sort memory cap.
-        with self.read_lock:
-            snapshot, states = self.read_state.snapshot()
-            by_id = {row["_id"]: row for row in snapshot}
-            bookmarks = self.bookmarked_ids()
-            if view != "all":
+        with self.read_lock if snapshot is None else nullcontext():
+            rows, states, bookmarks = snapshot if snapshot is not None else (
+                *self.read_state.snapshot(), self.bookmarked_ids())
+            by_id = {row["_id"]: row for row in rows}
+            if view != "all" or snapshot is not None:
                 selected = set(sources)
-                ids = [row["_id"] for row in reversed(snapshot)
+                ids = [row["_id"] for row in reversed(rows)
                        if (not selected or selected.intersection(row.get("sources", [])))
-                       and (row["_id"] in bookmarks if view == "bookmarked" else not self.read_state.is_read(row, states))]
-                query["_id"] = {"$in": ids[offset:offset + ARTICLE_PAGE_SIZE + 1]}
+                       and (row["_id"] in bookmarks if view == "bookmarked" else view == "all" or not self.read_state.is_read(row, states))]
+                query["_id"] = {"$in": ids[offset:offset + limit + 1]}
                 offset = 0
         rows = list(self.articles.aggregate([
             {"$match": query},
-            {"$project": PROJECTION},
+            {"$project": PROJECTION if snapshot is None else {
+                k: PROJECTION[k] for k in ("title", "sources", "time", "inserted")}},
             {"$sort": {"time": -1, "inserted": -1, "_id": -1}},
             {"$skip": offset},
-            {"$limit": ARTICLE_PAGE_SIZE + 1},
+            {"$limit": limit + 1},
         ]))
-        return {"articles": [{**article_meta(r), "read": self.read_state.is_read(by_id.get(r["_id"], {}), states), "bookmarked": r["_id"] in bookmarks} for r in rows[:ARTICLE_PAGE_SIZE]], "more": len(rows) > ARTICLE_PAGE_SIZE}
+        return {"articles": [{**article_meta(r), "read": self.read_state.is_read(by_id.get(r["_id"], {}), states), "bookmarked": r["_id"] in bookmarks} for r in rows[:limit]], "more": len(rows) > limit}
+
+    def refresh(self, sources, view, limit):
+        # A polling request never allocates read sequences or holds read_lock.
+        # Articles without a sequence are unread until foreground allocation.
+        if not 1 <= limit <= 100000 or view not in ("all", "unread", "bookmarked"):
+            raise ValueError("Invalid refresh request")
+        snapshot = (*self.read_state.snapshot(allocate=False), self.bookmarked_ids())
+        return {"counts": self.sources(snapshot=snapshot),
+                **self.list(sources, 0, view=view, snapshot=snapshot, limit=limit)}
 
     def detail(self, identifier):
         if not ObjectId.is_valid(identifier):
@@ -450,6 +467,12 @@ def make_handler(data):
                     return self.json(200, data.sources())
                 if url.path == "/api/source-job":
                     return self.json(200, data.source_job(int(parse_qs(url.query).get("id", ["0"])[0])))
+                if url.path == "/api/refresh":
+                    params = parse_qs(url.query, max_num_fields=100)
+                    return self.json(200, data.refresh(
+                        [int(n) for n in params.get("source", [])],
+                        params.get("view", ["unread"])[0],
+                        int(params.get("limit", [str(ARTICLE_PAGE_SIZE)])[0])))
                 if url.path == "/api/articles":
                     params = parse_qs(url.query, max_num_fields=100)
                     offset = int(params.get("offset", ["0"])[0])

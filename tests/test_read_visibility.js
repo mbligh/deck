@@ -7,7 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 function setup({realDetail = false} = {}) {
-    const callbacks = [];
+    const callbacks = [], timers = [];
     function element(tag) {
         const classes = new Set();
         return {tagName: tag.toUpperCase(), hidden:false, children:[],
@@ -15,8 +15,15 @@ function setup({realDetail = false} = {}) {
             classList: {add: v=>classes.add(v), remove: v=>classes.delete(v),
                 contains: v=>classes.has(v), toggle(v, on) { if(on) classes.add(v); else classes.delete(v); }},
             addEventListener() {}, setAttribute(name, value) { this[name] = value; },
-            append(...nodes) { this.children.push(...nodes); },
-            replaceChildren(...nodes) { this.children = nodes; },
+            append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } },
+            insertBefore(node, before) {
+                node.parent = this;
+                const index = before ? this.children.indexOf(before) : this.children.length;
+                assert.ok(index >= 0);
+                this.children.splice(index, 0, node);
+            },
+            remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); },
+            replaceChildren(...nodes) { this.children = []; this.append(...nodes); },
             querySelectorAll(selector) { return this.children.filter(n=>n.classList.contains(selector.slice(1))); },
             querySelector(selector) { return this.querySelectorAll(selector)[0]; },
         };
@@ -37,10 +44,16 @@ function setup({realDetail = false} = {}) {
         {id:"3",title:"Three",sources:[2],read:false},
         {id:"4",title:"Four",sources:[2],read:false}
     ];
-    const context = vm.createContext({document, URLSearchParams, data, requests:[], detailCalls:[], readCalls:[], bookmarkCalls:[], realDetail});
+    data.forEach((a,i) => { a.sort_time = 100-i; });
+    const context = vm.createContext({document, URLSearchParams, data, requests:[], detailCalls:[], readCalls:[], bookmarkCalls:[], realDetail,
+        refreshRequests:[], refreshResult:null, setInterval(fn, ms) { timers.push({fn, ms}); }});
     const code = fs.readFileSync(path.join(__dirname,"../dashboard/static/app.js"),"utf8");
     vm.runInContext(code.replace(/\nloadSources\(\);\s*$/, "") + `
         api = async url => {
+            if (url.startsWith("/api/refresh?")) {
+                refreshRequests.push(url);
+                return await refreshResult;
+            }
             if (url.startsWith("/api/articles/")) {
                 detailCalls.push(url);
                 return data.find(a => a.id === url.split("/").at(-1));
@@ -76,7 +89,7 @@ function setup({realDetail = false} = {}) {
             preventDefault(){prevented = true;}, ...options});
         return prevented;
     };
-    return {context,data,rows,source,folder,count,reader,key};
+    return {context,data,rows,source,folder,count,reader,key,timers,articleList};
 }
 
 test("read rows remain visible and append offset counts unread rows only", async () => {
@@ -222,4 +235,101 @@ test("View Bookmarked includes read articles and unbookmark adjusts pagination",
     assert.deepEqual(rows().map(r=>r.articleId),["1","2","3","4"]);
     await context.loadList();
     assert.deepEqual(rows().map(r=>r.articleId),["2","3"]);
+});
+
+function countData(n) {
+    return {total:n,total_all:n,total_bookmarked:0,
+        groups:[{sources:[{id:1,count:n,all_count:n,bookmark_count:0}]}]};
+}
+
+test("minute refresh inserts arrivals in order without disturbing the reader or selection", async () => {
+    const {context,data,rows,reader,source,folder,count,timers} = setup({realDetail:true});
+    await context.loadList();
+    await new Promise(resolve=>setImmediate(resolve));
+    const [first,second] = rows();
+    const page = reader.children[0];
+    reader.scrollTop = 240;
+    // Retain articles read this session, as in ordinary navigation.
+    data[0].read = true;
+    context.updateItemRead(first,true);
+    context.applyCounts(countData(1));
+    source.hidden = folder.hidden = true;
+    const latest = {id:"5",title:"Latest",sources:[1],sort_time:110,read:false};
+    const between = {id:"6",title:"Between",sources:[1],sort_time:99.5,read:false};
+    data.unshift(latest);
+    data.splice(2,0,between);
+    context.refreshResult = {counts:countData(3),articles:[latest,between,data.find(a=>a.id==="2")],more:true};
+    assert.equal(timers.length,1);
+    assert.equal(timers[0].ms,60000);
+    await timers[0].fn();
+    assert.deepEqual(rows().map(r=>r.articleId),["5","1","6","2"]);
+    assert.equal(rows()[1],first);
+    assert.equal(rows()[3],second);
+    assert.equal(first.classList.contains("selected"),true);
+    assert.equal(first.classList.contains("read"),true);
+    assert.equal(reader.children[0],page);
+    assert.equal(reader.scrollTop,240);
+    assert.equal(count.textContent,3);
+    assert.equal(source.hidden,false);
+    assert.equal(folder.hidden,false);
+    assert.equal(context.readCalls.length,0);
+    assert.equal(context.detailCalls.length,1);
+    assert.equal(vm.runInContext("offset",context),3);
+    await timers[0].fn();
+    assert.deepEqual(rows().map(r=>r.articleId),["5","1","6","2"]);
+});
+
+test("background request doesn't block navigation and stale or overlapping replies are discarded", async () => {
+    const {context,data,rows,timers} = setup();
+    await context.loadList();
+    context.applyCounts(countData(4));
+    let finish;
+    context.refreshResult = new Promise(resolve=>{finish=resolve;});
+    const pending = timers[0].fn();
+    await timers[0].fn();
+    assert.equal(context.refreshRequests.length,1);
+    await context.loadList(true);
+    assert.deepEqual(rows().map(r=>r.articleId),["1","2","3","4"]);
+    finish({counts:countData(99),articles:[{id:"stale",title:"Stale",sources:[1],sort_time:110}],more:false});
+    await pending;
+    assert.deepEqual(rows().map(r=>r.articleId),["1","2","3","4"]);
+    assert.equal(context.refreshRequests.length,1);
+});
+
+test("poll failure leaves current rows and a later tick recovers; stale read write is fenced", async () => {
+    const {context,data,rows,timers,count} = setup();
+    await context.loadList();
+    context.applyCounts(countData(4));
+    context.refreshResult = Promise.reject(new Error("Atlas unavailable"));
+    await timers[0].fn();
+    assert.deepEqual(rows().map(r=>r.articleId),["1","2"]);
+    let finish;
+    context.refreshResult = new Promise(resolve=>{finish=resolve;});
+    const pending = timers[0].fn();
+    vm.runInContext("refreshGeneration++; pendingWrites++",context);
+    finish({counts:countData(99),articles:[],more:false});
+    await pending;
+    assert.equal(count.textContent,4);
+    vm.runInContext("pendingWrites--",context);
+    context.refreshResult = {counts:countData(5),articles:[{id:"5",title:"New",sources:[1],sort_time:101},...data.slice(0,2)],more:true};
+    await timers[0].fn();
+    assert.deepEqual(rows().map(r=>r.articleId),["5","1","2"]);
+});
+
+test("refresh re-bases pagination and avoids duplicates when new rows displace old ones", async () => {
+    const {context,data,rows,timers,articleList} = setup();
+    await context.loadList();
+    context.applyCounts(countData(4));
+    const newRow = {id:"5",title:"New",sources:[1],sort_time:101,read:false};
+    data.unshift(newRow);
+    context.refreshResult = {counts:countData(5),articles:data.slice(0,2),more:true};
+    await timers[0].fn();
+    assert.deepEqual(rows().map(r=>r.articleId),["5","1","2"]);
+    assert.equal(rows()[2].inPrefix,false);
+    articleList.querySelector(".more").remove();
+    await context.loadList(true);
+    assert.equal(context.requests.at(-1),2);
+    assert.deepEqual(rows().map(r=>r.articleId),["5","1","2","3"]);
+    assert.equal(vm.runInContext("offset",context),4);
+    assert.equal(rows()[2].inPrefix,true);
 });

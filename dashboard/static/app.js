@@ -10,8 +10,8 @@ function element(tag, text, cls) {
     return el;
 }
 function message(where, text) { where.replaceChildren(element("div", text, "message")); }
-async function api(path) {
-    const res = await fetch(path);
+async function api(path, options) {
+    const res = await fetch(path, options);
     if (!res.ok) throw new Error("HTTP " + res.status);
     return res.json();
 }
@@ -29,6 +29,8 @@ let loadingList = false, crossingFeed = false;
 let readWrites = Promise.resolve();
 let viewMode = "unread";
 let lastCounts, readerBookmark;
+let refreshGeneration = 0, pendingWrites = 0, refreshing = false;
+const REFRESH_INTERVAL = 60000, PAGE_SIZE = 500;
 const pendingBookmarks = new Set();
 
 // Keep every loaded article visible until the list is reloaded.
@@ -43,7 +45,7 @@ function selectItem(item) {
 }
 function updateItemRead(item, read) {
     const wasRead = item.classList.contains("read");
-    if (viewMode === "unread" && wasRead !== read) offset = Math.max(0, offset + (read ? -1 : 1));
+    if (viewMode === "unread" && item.inPrefix !== false && wasRead !== read) offset = Math.max(0, offset + (read ? -1 : 1));
     item.classList.toggle("read", read);
 }
 function updateVisibility() {
@@ -68,12 +70,14 @@ function applyCounts(data) {
     }
 }
 function writeState(path, body) {
+    refreshGeneration++;
+    pendingWrites++;
     const job = readWrites.then(async () => {
         const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'HTTP ' + response.status);
         applyCounts(data);
-    });
+    }).finally(() => { pendingWrites--; });
     readWrites = job.catch(err => window.alert(err.message));
     return job;
 }
@@ -107,7 +111,7 @@ function bookmarkButton(id, bookmarked) {
         try {
             await writeState('/api/bookmark', {id, bookmarked: value});
             for (const item of articles.querySelectorAll(".item")) {
-                if (item.articleId === id && item.bookmarkButton.bookmarked !== value && viewMode === "bookmarked")
+                if (item.articleId === id && item.bookmarkButton.bookmarked !== value && viewMode === "bookmarked" && item.inPrefix !== false)
                     offset = Math.max(0, offset + (value ? 1 : -1));
             }
             for (const control of controls()) paintBookmark(control, value);
@@ -473,8 +477,10 @@ async function showSourceHealth() {
     await load();
 }
 async function loadSources(selectName = null, reload = false) {
+    refreshGeneration++;
     try {
         const data = await api("/api/sources");
+        refreshGeneration++;
         sections = data.sections;
         sourceLabels = new Map(Object.entries(data.source_names).map(([id, name]) => [Number(id), name]));
         lastCounts = data;
@@ -518,7 +524,98 @@ async function loadSources(selectName = null, reload = false) {
         } else { throw err; }
     }
 }
+function articleRow(a) {
+    const b = element("div", null, "item");
+    const open = element("button", null, "item-open");
+    open.append(element("span", a.title, "item-title"), element("span", metadata(a), "meta"));
+    b.bookmarkButton = bookmarkButton(a.id, a.bookmarked);
+    b.append(open, b.bookmarkButton);
+    b.classList.toggle("read", a.read);
+    b.articleId = a.id;
+    b.articleSources = a.sources;
+    b.sortKey = [a.sort_time ?? -Infinity, a.sort_inserted ?? -Infinity, a.id];
+    b.inPrefix = true;
+    b.onclick = () => {
+        selectItem(b);
+        loadDetail(a.id, true);
+    };
+    return b;
+}
+function moreButton() {
+    const more = element("button", "Load more", "more");
+    more.onclick = () => { more.remove(); loadList(true); };
+    return more;
+}
+function compareRows(a, b) {
+    for (let i = 0; i < a.sortKey.length; i++) {
+        if (a.sortKey[i] > b.sortKey[i]) return -1;
+        if (a.sortKey[i] < b.sortKey[i]) return 1;
+    }
+    return 0;
+}
+async function refreshArticles() {
+    if (refreshing || loadingList || crossingFeed || pendingWrites || !lastCounts) return;
+    const generation = refreshGeneration;
+    refreshing = true;
+    try {
+        const rows = Array.from(articles.querySelectorAll(".item"));
+        const query = new URLSearchParams({view: viewMode,
+            limit: String(Math.min(100000, Math.max(PAGE_SIZE, rows.length)))});
+        for (const name of filter) query.append("source", name);
+        const options = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+            ? {signal: AbortSignal.timeout(45000)} : undefined;
+        const data = await api("/api/refresh?" + query, options);
+        // Never apply a response for a superseded list or a concurrent mutation.
+        if (generation !== refreshGeneration || loadingList || crossingFeed || pendingWrites) return;
+        applyCounts(data.counts);
+        // Reveal newly nonempty feeds/folders; keep zero-count visibility deferred
+        // until normal navigation so the active feed doesn't disappear mid-read.
+        for (const b of sources.querySelectorAll(".source[data-feed]"))
+            if (viewMode === "all" || Number(b.querySelector(".count").textContent) > 0) b.hidden = false;
+        for (const folder of sources.querySelectorAll("details.feed-folder"))
+            if (Array.from(folder.querySelectorAll(".source[data-feed]")).some(b => !b.hidden)) folder.hidden = false;
+        const known = new Map(rows.map(row => [row.articleId, row]));
+        // Keep existing DOM nodes, including the selected and session-read rows.
+        // Insert new rows at their publication/insertion order, not arrival order.
+        const incoming = data.articles.map(a => known.get(a.id) || articleRow(a));
+        const boundary = incoming.at(-1);
+        for (const row of rows) row.inPrefix = !data.more || (boundary && compareRows(row, boundary) <= 0);
+        let more = articles.querySelector(".more");
+        if (incoming.length && !rows.length) {
+            articles.replaceChildren();
+            more = null;
+        }
+        for (const row of incoming) {
+            row.inPrefix = true;
+            if (known.has(row.articleId)) continue;
+            const index = rows.findIndex(existing => compareRows(row, existing) < 0);
+            if (index < 0) {
+                articles.insertBefore(row, more || null);
+                rows.push(row);
+            } else {
+                articles.insertBefore(row, rows[index]);
+                rows.splice(index, 0, row);
+            }
+            known.set(row.articleId, row);
+        }
+        // The next request starts after the authoritative prefix, not the total
+        // visible rows (which may include session-read or displaced rows).
+        offset = data.articles.length;
+        if (data.more && !more) articles.append(moreButton());
+        else if (!data.more && more) more.remove();
+        if (!selectedItem && incoming.length) {
+            selectItem(incoming[0]);
+            loadDetail(incoming[0].articleId, false);
+        }
+    } catch (_) {
+        // A transient DB/network failure must not clear the currently open article.
+        // The next timer tick retries automatically.
+    } finally {
+        refreshing = false;
+    }
+}
 async function loadList(append = false, markFirst = false) {
+    refreshGeneration++;
     if (!append) {
         listVersion++;
         detailVersion++;
@@ -546,28 +643,22 @@ async function loadList(append = false, markFirst = false) {
             return null;
         }
         let first;
+        const existing = new Map(Array.from(articles.querySelectorAll(".item"), row => [row.articleId, row]));
         for (const a of data.articles) {
-            const b = element("div", null, "item");
-            const open = element("button", null, "item-open");
-            open.append(element("span", a.title, "item-title"), element("span", metadata(a), "meta"));
-            b.bookmarkButton = bookmarkButton(a.id, a.bookmarked);
-            b.append(open, b.bookmarkButton);
-            b.classList.toggle("read", a.read);
-            b.articleId = a.id;
-            b.articleSources = a.sources;
-            b.onclick = () => {
-                selectItem(b);
-                loadDetail(a.id, true);
-            };
-            articles.append(b);
+            // A background refresh may retain rows outside the reloaded prefix.
+            if (existing.has(a.id)) {
+                existing.get(a.id).inPrefix = true;
+                continue;
+            }
+            const b = articleRow(a);
+            const following = append && a.sort_time !== undefined
+                ? Array.from(existing.values()).find(row => compareRows(b, row) < 0) : null;
+            if (following) articles.insertBefore(b, following);
+            else articles.append(b);
             first ||= b;
         }
         offset += data.articles.length;
-        if (data.more) {
-            const more = element("button", "Load more", "more");
-            more.onclick = () => { more.remove(); loadList(true); };
-            articles.append(more);
-        }
+        if (data.more) articles.append(moreButton());
         if (!append && first) {
             selectItem(first);
             loadDetail(first.articleId, markFirst);
@@ -789,6 +880,7 @@ for (const splitter of document.querySelectorAll(".split")) {
         resize(pane, target.getBoundingClientRect().width + (e.key === "ArrowLeft" ? -16 : 16));
     });
 }
+if (typeof setInterval === "function") setInterval(refreshArticles, REFRESH_INTERVAL);
 loadSources();
 
 

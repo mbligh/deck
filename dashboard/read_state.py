@@ -36,13 +36,15 @@ class ReadState:
         self.db = db
         self.user = user
 
-    def snapshot(self):
+    def snapshot(self, *, allocate=True):
         # Metadata only: sequence allocation is lazy, when downloaded articles
         # first become visible. Reserve contiguous blocks per source.
         rows = list(self.db.articles.aggregate([
             {"$match": {"download.status": "succeeded"}},
             {"$project": {"sources": 1, "read_seq": 1, "time": 1, "inserted": 1}},
             {"$sort": {"time": 1, "inserted": 1, "_id": 1}}]))
+        if not allocate:
+            return rows, self.states()
         missing = {}
         for row in rows:
             seqs = row.setdefault("read_seq", {})

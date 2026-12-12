@@ -1,7 +1,7 @@
 import json
 import threading
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from http.server import ThreadingHTTPServer
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError
@@ -34,6 +34,53 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(row["title"], "Example & news")
         self.assertNotIn("raw_html", row)
         self.assertNotIn("cooked", row)
+
+    def test_background_refresh_read_only_and_independent_of_interactive_lock(self):
+        # Allocate only the preexisting article's sequence; the poll must not
+        # allocate for a new download or advance any user's read state.
+        self.data.change_read({"id": str(self.id), "read": True})
+        self.data.change_bookmark({"id": str(self.id), "bookmarked": True})
+        stamp = datetime.now(timezone.utc)
+        new_id = self.db.articles.insert_one({
+            "title": "New", "sources": [1], "time": stamp + timedelta(seconds=1),
+            "download": {"status": "succeeded"}, "raw_html": b"private",
+            "cooked": "<p>Private</p>"}).inserted_id
+        before = list(self.db.read_counters.find()), list(self.db.read_state.find())
+        results, errors = [], []
+        def worker():
+            try:
+                results.append(self.data.refresh([1], "unread", 500))
+            except Exception as exc:
+                errors.append(exc)
+        thread = threading.Thread(target=worker, daemon=True)
+        with self.data.read_lock:
+            thread.start()
+            thread.join(3)
+            self.assertFalse(thread.is_alive(), "background refresh waited on the interactive lock")
+        self.assertEqual(errors, [])
+        result = results[0]
+        self.assertEqual(result["counts"]["total"], 1)
+        self.assertEqual(result["counts"]["total_all"], 2)
+        self.assertEqual(result["counts"]["total_bookmarked"], 1)
+        self.assertEqual([r["id"] for r in result["articles"]], [str(new_id)])
+        self.assertFalse(result["articles"][0]["read"])
+        self.assertNotIn("raw_html", result["articles"][0])
+        self.assertNotIn("cooked", result["articles"][0])
+        self.assertNotIn("read_seq", self.db.articles.find_one({"_id": new_id}))
+        self.assertEqual((list(self.db.read_counters.find()), list(self.db.read_state.find())), before)
+        # The previously read and bookmarked article is still available in
+        # these views, and the refresh prefix follows the normal sort order.
+        all_rows = self.data.refresh([1], "all", 1)
+        self.assertEqual([r["id"] for r in all_rows["articles"]], [str(new_id)])
+        self.assertTrue(all_rows["more"])
+        self.assertEqual([r["id"] for r in self.data.refresh([1], "all", 2)["articles"]],
+                         [str(new_id), str(self.id)])
+        self.assertEqual([r["id"] for r in self.data.refresh([1], "bookmarked", 500)["articles"]],
+                         [str(self.id)])
+        self.assertEqual(self.data.refresh([999], "all", 500)["articles"], [])
+        for limit, view in ((0, "all"), (100001, "all"), (1, "invalid")):
+            with self.assertRaises(ValueError):
+                self.data.refresh([], view, limit)
 
     def test_pending_downloads_hidden(self):
         for status in ("pending", "retry", "downloading", "failed", None):
@@ -192,6 +239,13 @@ class DashboardTest(unittest.TestCase):
                     with urlopen(request) as response:
                         self.assertEqual(json.load(response), {"feeds": [], "warnings": []})
                     discover.assert_called_once_with("ifixit")
+                with urlopen(base + "/api/refresh?source=1&view=unread&limit=1") as response:
+                    refresh = json.load(response)
+                    self.assertEqual(refresh["counts"]["total"], 1)
+                    self.assertEqual(refresh["articles"][0]["id"], str(self.id))
+                with self.assertRaises(HTTPError) as invalid_refresh:
+                    urlopen(base + "/api/refresh?limit=0")
+                self.assertEqual(invalid_refresh.exception.code, 400)
                 with urlopen(base + "/api/articles?source=1") as response:
                     self.assertEqual(len(json.load(response)["articles"]), 1)
                 with urlopen(base + "/api/articles/" + str(self.id)) as response:
