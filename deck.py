@@ -2,6 +2,8 @@
 import feedparser, pprint, pymongo, requests, time, os, re, datetime, pytz, json, http
 from pathlib import Path
 from functools import lru_cache
+import subprocess
+import tempfile
 import bs4
 import catalog
 import health
@@ -240,6 +242,42 @@ class Source:
         return "%s %s" % (type(self).__name__, self.name)
 
 
+def fetch_rss(url):
+    """Fetch RSS with native curl for F1Technical; otherwise use feedparser."""
+    if urlparse(url).hostname not in ("f1technical.net", "www.f1technical.net"):
+        return feedparser.parse(url)
+    max_bytes = 8 * 1024 * 1024
+    with tempfile.TemporaryDirectory() as directory:
+        body = Path(directory) / "feed"
+        try:
+            result = subprocess.run(
+                ["curl", "--disable", "--silent", "--show-error", "--location",
+                 "--max-redirs", "5", "--proto", "=http,https",
+                 "--proto-redir", "=http,https", "--connect-timeout", "10",
+                 "--max-time", "30", "--max-filesize", str(max_bytes),
+                 "--output", str(body), "--write-out", "%{http_code}\n%{url_effective}",
+                 "--", url], capture_output=True, timeout=31, check=False)
+        except FileNotFoundError:
+            raise health.FeedError("curl executable not found on PATH") from None
+        except subprocess.TimeoutExpired:
+            raise health.FeedError("curl feed request timed out") from None
+        if result.returncode:
+            raise health.FeedError(f"curl exit {result.returncode}")
+        status_text, _, final_url = result.stdout.partition(b"\n")
+        if not status_text.isdigit() or not final_url:
+            raise health.FeedError("curl returned no HTTP status or effective URL")
+        status = int(status_text)
+        if status >= 400:
+            return feedparser.FeedParserDict(status=status, entries=[])
+        with body.open("rb") as stream:
+            raw = stream.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise health.FeedError("RSS feed exceeds size limit")
+        rss = feedparser.parse(raw, response_headers={"content-location": final_url.decode("utf-8")})
+        rss["status"] = status
+        return rss
+
+
 class SourceRSS(Source):
     filters = { "digg" : [ ("SPONSORED", "kicker"), ("AFFILIATE", "kicker") ] }
 
@@ -258,7 +296,7 @@ class SourceRSS(Source):
             status = None
             print("SourceRSS", self.name, "UPDATE", url)
             try:
-                rss = feedparser.parse(url)
+                rss = fetch_rss(url)
                 status = rss.get("status")
                 if status is not None and status >= 400:
                     raise health.FeedError(f"HTTP {status}")

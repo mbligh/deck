@@ -107,6 +107,10 @@ Atlas memory-limit errors.
 
 Atlas subscriptions (not JSON configuration files) define the active sources.
 `SourceRSS` uses feedparser for RSS/Atom, re-reading feeds on each invocation.
+F1Technical (bare and www hostnames) RSS uses native curl with its default user
+agent, bounded redirects, timeout and 8 MiB size limit; feedparser receives the
+returned bytes and effective URL for relative links. HTTP errors remain visible
+in source health. Other RSS feeds retain feedparser’s built-in HTTP transport.
 A subscription may have multiple URLs; partial feed failures log the endpoint
 and error but do not discard successful entries from other URLs. The command
 exits nonzero for failures. Custom LiveAuctioneers and historical Rugby adapters

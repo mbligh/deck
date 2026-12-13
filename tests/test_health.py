@@ -1,5 +1,6 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
+from pathlib import Path
 import mongomock
 import feedparser
 import health
@@ -40,6 +41,28 @@ class HealthTest(unittest.TestCase):
             row = self.rows()[1]
             self.assertEqual(row["diagnosis"], "Index failed")
             self.assertEqual(row["feeds"][0]["error"], label)
+
+    def test_f1technical_native_curl_feed(self):
+        self.source.urls = ["https://www.f1technical.net/rss"]
+        self.db.subscriptions.update_one({"_id": 1}, {"$set": {"urls": self.source.urls}})
+        def run(cmd, **kwargs):
+            self.assertEqual(cmd[0], "curl")
+            self.assertNotIn("--user-agent", cmd)
+            self.assertIn("--max-filesize", cmd)
+            Path(cmd[cmd.index("--output") + 1]).write_bytes(
+                b'<rss version="2.0"><channel><title>News</title><item><title>Example</title><link>/news/1</link></item></channel></rss>')
+            return Mock(returncode=0, stdout=b"200\nhttps://www.f1technical.net/rss")
+        with patch("deck.subprocess.run", side_effect=run):
+            parsed = deck.fetch_rss(self.source.urls[0])
+            self.assertEqual(parsed.entries[0].link, "https://www.f1technical.net/news/1")
+            health.index_source(self.source, self.db)
+        self.assertEqual(self.rows()[1]["feeds"][0]["http_status"], 200)
+        self.assertEqual(self.rows()[1]["feeds"][0]["accepted"], 1)
+        with patch("deck.subprocess.run", return_value=Mock(returncode=0, stdout=b"403\nhttps://www.f1technical.net/rss")):
+            with self.assertRaises(RuntimeError):
+                health.index_source(self.source, self.db)
+        self.assertEqual(self.rows()[1]["feeds"][0]["http_status"], 403)
+        self.assertEqual(self.rows()[1]["feeds"][0]["error"], "HTTP 403")
 
     def test_preview_is_read_only(self):
         with patch("deck.feedparser.parse", return_value=feedparser.parse(b'<rss version="2.0"><channel/></rss>')):
