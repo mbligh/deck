@@ -60,8 +60,8 @@ class LWNTest(unittest.TestCase):
         for i, url in enumerate([URL, "https://lwn.net.evil.test/a", URL+"b"]):
             db.articles.insert_one({"url": url, "sources": [76 if i < 2 else 77],
                 "download": {"status": "failed", "error": "HTTP 403"}})
-        self.assertEqual(p.retry_failed(db, [76], dry_run=True), 1)
-        self.assertEqual(p.retry_failed(db, [76]), 1)
+        self.assertEqual(p.retry_failed(db, [76], dry_run=True), 2)
+        self.assertEqual(p.retry_failed(db, [76]), 2)
 
     def test_login_rejects_redirect_replay_and_missing_cookie(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(p.Path, "home", return_value=Path(tmp)):

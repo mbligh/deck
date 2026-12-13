@@ -535,15 +535,16 @@ The host must support Chromium sandboxing (including its user namespace or
 setuid sandbox configuration).
 A missing browser runtime appears as a retryable download error.
 
-Previously terminal browser-enabled or LWN HTTP 403 records can be explicitly requeued:
+Terminal download failures, regardless of hostname or error type, can be explicitly requeued:
 ```sh
 ./download --source 'Autosport F1' --retry-failed --dry-run
 ./download --source 'Autosport F1' --retry-failed
 ./download --source Wirecutter --retry-failed
 ```
-The flag requires an explicit source and resets only matching browser-enabled or LWN 403
-failures, leaving successful articles, other errors, other sources, read
-state and article membership intact. The normal per-source download limit
+The flag requires explicit source selection and resets terminal download failures
+in those sources regardless of error or transport, leaving successful articles,
+active downloads, retry-backoff records, other sources, read state and article
+membership intact. Shared articles are requeued once for all memberships. The normal per-source download limit
 still applies; subsequent invocations continue processing pending articles.
 
 ### LWN subscription authentication

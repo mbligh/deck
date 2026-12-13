@@ -79,9 +79,9 @@ class BrowserTests(unittest.TestCase):
             ("https://example.com/a", 15, "failed", "HTTP 403")]:
             db.articles.insert_one({"url": url, "sources": [source], "read_seq": {str(source): 1},
                 "download": {"status": status, "error": error, "attempts": 5}})
-        self.assertEqual(p.retry_failed(db, [15], dry_run=True), 1)
+        self.assertEqual(p.retry_failed(db, [15], dry_run=True), 3)
         self.assertEqual(db.articles.count_documents({"download.status": "pending"}), 0)
-        self.assertEqual(p.retry_failed(db, [15]), 1)
+        self.assertEqual(p.retry_failed(db, [15]), 3)
         row = db.articles.find_one({"url": URL})
         self.assertEqual(row["download"]["status"], "pending")
         self.assertEqual(row["download"]["attempts"], 0)
@@ -99,6 +99,6 @@ class BrowserTests(unittest.TestCase):
             ("https://www.nytimes.com/news/b", 159)]:
             db.articles.insert_one({"url": url, "sources": [source],
                 "download": {"status": "failed", "error": "HTTP 403", "attempts": 1}})
-        self.assertEqual(p.retry_failed(db, [158], dry_run=True), 2)
-        self.assertEqual(p.retry_failed(db, [158]), 2)
-        self.assertEqual(db.articles.count_documents({"download.status": "failed"}), 2)
+        self.assertEqual(p.retry_failed(db, [158], dry_run=True), 3)
+        self.assertEqual(p.retry_failed(db, [158]), 3)
+        self.assertEqual(db.articles.count_documents({"download.status": "failed"}), 1)

@@ -17,6 +17,34 @@ class QueueTests(unittest.TestCase):
         p.index_entries(self.source, self.db)
         self.article = self.db.articles.find_one()
 
+    def test_retry_failed_any_error_is_source_scoped_and_non_destructive(self):
+        rows = [
+            {"url": "https://www.economist.com/a", "sources": [1], "download": {"status": "failed", "attempts": 1, "error": "HTTP 403"}},
+            {"url": "https://example.org/b", "sources": [1, 2], "download": {"status": "failed", "attempts": 5, "error": "Timeout"}},
+            {"url": "https://example.org/c", "sources": [2], "download": {"status": "failed", "attempts": 1, "error": "HTTP 404"}},
+            {"url": "https://example.org/d", "sources": [1], "download": {"status": "succeeded", "attempts": 1}, "cooked": "keep"},
+            {"url": "https://example.org/e", "sources": [1], "download": {"status": "downloading", "attempts": 1, "token": "active", "lease_until": p.now()+p.LEASE}},
+            {"url": "https://example.org/f", "sources": [1], "download": {"status": "retry", "attempts": 2, "next_attempt": p.now()+p.LEASE}},
+        ]
+        self.db.articles.insert_many(rows)
+        before = list(self.db.articles.find())
+        self.assertEqual(p.retry_failed(self.db, [1], dry_run=True), 2)
+        self.assertEqual(list(self.db.articles.find()), before)
+        with self.assertRaises(ValueError):
+            p.retry_failed(self.db, [])
+        self.assertEqual(p.retry_failed(self.db, [1]), 2)
+        for row in rows[:2]:
+            saved = self.db.articles.find_one({"url": row["url"]})
+            self.assertEqual(saved["download"]["status"], "pending")
+            self.assertEqual(saved["download"]["attempts"], 0)
+            self.assertIsNone(saved["download"]["error"])
+            self.assertLessEqual(saved["download"]["next_attempt"], p.now())
+            self.assertEqual(saved["sources"], row["sources"])
+        for row in before:
+            if row["url"] not in {r["url"] for r in rows[:2]}:
+                self.assertEqual(self.db.articles.find_one({"_id": row["_id"]}), row)
+        self.assertEqual(p.retry_failed(self.db, [1]), 0)
+
     def test_download_reports_terminal_http_failure(self):
         output = io.StringIO()
         with patch.object(p, "fetch", side_effect=p.FetchFailure("HTTP 403", permanent=True)), redirect_stdout(output):

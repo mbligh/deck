@@ -15,7 +15,7 @@ def main(command, argv=None):
         parser.add_argument("--limit", type=int, help="Maximum download attempts per source (default: 100; unlimited with --redownload)")
         parser.add_argument("--site-config")
         mode = parser.add_mutually_exclusive_group()
-        mode.add_argument("--retry-failed", action="store_true", help="Requeue selected browser-enabled or LWN HTTP 403 failures")
+        mode.add_argument("--retry-failed", action="store_true", help="Requeue all failed downloads in selected sources")
         mode.add_argument("--redownload", action="store_true", help="Queue all stored articles from selected sources for a fresh download; preserve old content on failure")
     args = parser.parse_args(argv)
     selected = list(dict.fromkeys(args.sources + args.source))
@@ -45,7 +45,7 @@ def main(command, argv=None):
             active = [source.id for source in configured if not selected or source.name in selected]
             if args.retry_failed:
                 reset = pipeline.retry_failed(db, active, dry_run=args.dry_run)
-                print(f"{'Would requeue' if args.dry_run else 'Requeued'} browser-enabled or LWN HTTP 403 failures: {reset}")
+                print(f"{'Would requeue' if args.dry_run else 'Requeued'} failed downloads: {reset}")
             if args.redownload:
                 queued = pipeline.queue_redownload(db, active, dry_run=args.dry_run)
                 print(f"{'Would queue' if args.dry_run else 'Queued'} articles for redownload: {queued}")

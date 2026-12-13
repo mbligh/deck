@@ -1724,12 +1724,10 @@ def reparse(db, sources=None, *, dry_run=False, limit=None):
 
 
 def retry_failed(db, sources, *, dry_run=False):
-    """Reset only terminal HTTP 403 records for browser-enabled and authenticated hosts."""
+    """Reset terminal download failures for explicitly selected sources."""
     if not sources:
         raise ValueError("Retry requires an explicit source")
-    query = {"sources": {"$in": sources}, "download.status": "failed",
-             "download.error": "HTTP 403",
-             "url": {"$regex": r"^https?://(?:" + "|".join(map(re.escape, sorted(BROWSER_HOSTS | LWN_HOSTS))) + r")(?::[0-9]+)?/"}}
+    query = {"sources": {"$in": sources}, "download.status": "failed"}
     if dry_run:
         return db.articles.count_documents(query)
     return db.articles.update_many(query, {"$set": {"download.status": "pending",
