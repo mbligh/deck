@@ -43,6 +43,7 @@ RSS/Atom / custom source
 | `deck.py` | Atlas connection, Source and Entry classes, RSS/Atom and legacy custom indexers, subscription loading, import/export helpers |
 | `catalog.py` | Stable numeric source/folder IDs, name validation, catalog indexes, resumable schema migration |
 | `pipeline.py` | URL normalization, unified article upserts, downloader dispatch, queue/site leases, retry policy, HTML cleanup/compression/extraction |
+| `structured_content.py` | Opt-in Schema.org JSON-LD recipe selection and semantic HTML rendering |
 | `commands.py`, `index`, `download`, `run`, `pull` | One-shot CLI orchestration (`pull` aliases index) |
 | `reparse`, `migrate_catalog` | Offline maintenance of stored articles/schema |
 | `deck_dashboard`, `dashboard/server.py` | Native Python ThreadingHTTPServer, JSON API, HTML sanitization, subscription mutations |
@@ -236,6 +237,15 @@ links, images and tables enabled; comments disabled.
   Preserve captions and avoid duplicate responsive
   variants. A unique headline and unambiguous lead image can qualify a short
   or image-only article without substantial prose.
+- Structured content extraction is opt-in by hostname. The initial generic
+  renderer supports Schema.org Recipe JSON-LD (including graph/mainEntity,
+  grouped instructions and flat ingredient lists). Construct safe semantic HTML
+  from text/HTTP(S) image fields and derive Markdown using the normal size limit.
+  Recover ingredient group headings from the semantic article only if the
+  complete ingredient sequence matches the structured list in order. Do not
+  select recommendation entities or replace non-opted-in publishers’ parser.
+  Fall back to normal extraction for missing, malformed, unsupported, ambiguous,
+  incomplete or explicitly non-free recipes.
 - Recognize explicitly marked Substack newsletter bodies (including custom
   domains), normalize single-photo cards and multi-photo galleries into
   ordered image paragraphs, and restore captions after extraction. Preserve
@@ -259,6 +269,7 @@ links, images and tables enabled; comments disabled.
 | Guardian | Recover missing unique lead figure from explicitly marked article media, preserving caption/credit |
 | Wired | Recover lead image and normalize inline asset figures; reject paths ending in -coupon(s), -promo-code(s), -coupon-code(s), -discount-code(s), ignoring case/query/trailing slash |
 | Smithsonian | Normalize single-photo figures in the uniquely marked article body (even when it lies outside main); restore captions and credits after extraction, excluding responsive banner duplicates |
+| Epicurious | Opt in to the generic Schema.org JSON-LD Recipe renderer when a unique complete primary recipe is present; preserve structured ingredients, preparation groups/steps, introduction, yield, time and an image; use existing extraction if unsupported, ambiguous, incomplete or explicitly restricted |
 | NPR | Normalize single-image bucket wrappers within the story body, preserving lead and inline photographs, alt text and captions/credits in article order; exclude recommendations; retain Brightspot WebP URLs even when the original filename is TIFF |
 | National Geographic | Photo of the Day detail pages select the unique carousel photograph matching the page image metadata; preserve its title, alt text, caption and credit without neighboring slides |
 | XKCD | Numbered comics retain the unique static comic image and hover-text caption; ambiguous/interactive comics fail extraction instead of returning footer text |

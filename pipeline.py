@@ -15,6 +15,7 @@ import sys
 import warnings
 from contextlib import contextmanager
 import browser_fetch
+import structured_content
 
 from bs4 import BeautifulSoup, Tag, NavigableString, Comment, MarkupResemblesLocatorWarning
 from pymongo import ReturnDocument
@@ -240,6 +241,15 @@ class WiredDownloader(Downloader):
                           base_url=base_url)
 
 
+class StructuredContentDownloader(Downloader):
+    """Opt-in to structured content when a complete supported entity exists."""
+    def parse_html(self, raw, *, base_url=None):
+        cooked = structured_content.render_recipe(raw, base_url)
+        if cooked is not None:
+            return cooked_fields(cooked)
+        return super().parse_html(raw, base_url=base_url)
+
+
 class SmithsonianDownloader(Downloader):
     def parse_html(self, raw, *, base_url=None):
         return parse_html(raw, smithsonian_figures=True, base_url=base_url)
@@ -402,6 +412,8 @@ def downloader_for(url):
         return GuardianDownloader()
     if host in ("wired.com", "www.wired.com"):
         return WiredDownloader()
+    if host in ("epicurious.com", "www.epicurious.com"):
+        return StructuredContentDownloader()
     if host in ("npr.org", "www.npr.org"):
         return NPRDownloader()
     if host in ("smithsonianmag.com", "www.smithsonianmag.com"):
