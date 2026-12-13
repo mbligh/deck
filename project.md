@@ -584,6 +584,11 @@ Requeue previously failed LWN 403 downloads with
 `./download --source LWN --retry-failed`. The flag remains source-scoped and
 does not reset successful articles.
 
+Native curl failures in RSS indexing, article download and feed migration print the
+exact shell-quoted invocation and stderr locally, including a command to recreate
+the temporary output directory before rerunning. Atlas retains short error labels
+rather than full command lines or stderr.
+
 ### HTTP feed migration
 
 Run `./migrate_https` to validate equivalent HTTPS URLs for active RSS

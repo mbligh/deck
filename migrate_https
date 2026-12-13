@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
+from command_diagnostics import report_command_failure
 import tempfile
 from urllib.parse import urlsplit, urlunsplit
 
@@ -25,21 +26,22 @@ def validate(url):
     """Use ordinary TLS-verified curl, never downgrade to HTTP or accept HTML."""
     with tempfile.TemporaryDirectory() as directory:
         body = Path(directory) / "feed"
-        try:
-            result = subprocess.run(
-                ["curl", "--disable", "--silent", "--show-error", "--location",
+        argv = ["curl", "--disable", "--silent", "--show-error", "--location",
                  "--max-redirs", "5", "--proto", "=https", "--proto-redir", "=https",
                  "--connect-timeout", "10", "--max-time", "30", "--max-filesize",
                  str(MAX_BYTES), "--output", str(body), "--write-out",
-                 "%{http_code}\n%{url_effective}\n%{content_type}", "--", url],
-                capture_output=True, timeout=31, check=False)
+                 "%{http_code}\n%{url_effective}\n%{content_type}", "--", url]
+        try:
+            result = subprocess.run(argv, capture_output=True, timeout=31, check=False)
             if result.returncode:
-                return f"curl exit {result.returncode}: {result.stderr.decode('utf-8', 'replace').rstrip()}"
+                report_command_failure(argv, directory, result.stderr)
+                return f"curl exit {result.returncode}"
             code, _, rest = result.stdout.partition(b"\n")
             final, _, media = rest.partition(b"\n")
             if not code.isdigit() or not final:
                 return "missing HTTP status or effective URL"
             if not 200 <= int(code) < 300:
+                report_command_failure(argv, directory, result.stderr)
                 return f"HTTP {int(code)}"
             target = final.decode("utf-8")
             if urlsplit(target).scheme != "https":
@@ -55,9 +57,11 @@ def validate(url):
             if feed.get("bozo") and not feed.entries:
                 return "feed parse failed"
             return None
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            report_command_failure(argv, directory, exc.stderr)
             return "curl timed out"
         except FileNotFoundError:
+            report_command_failure(argv, directory)
             return "curl or response file unavailable"
         except Exception as exc:
             return type(exc).__name__

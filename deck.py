@@ -3,6 +3,7 @@ import feedparser, pprint, pymongo, requests, time, os, re, datetime, pytz, json
 from pathlib import Path
 from functools import lru_cache
 import subprocess
+from command_diagnostics import report_command_failure
 import tempfile
 import bs4
 import catalog
@@ -249,25 +250,29 @@ def fetch_rss(url):
     max_bytes = 8 * 1024 * 1024
     with tempfile.TemporaryDirectory() as directory:
         body = Path(directory) / "feed"
-        try:
-            result = subprocess.run(
-                ["curl", "--disable", "--silent", "--show-error", "--location",
+        argv = ["curl", "--disable", "--silent", "--show-error", "--location",
                  "--max-redirs", "5", "--proto", "=http,https",
                  "--proto-redir", "=http,https", "--connect-timeout", "10",
                  "--max-time", "30", "--max-filesize", str(max_bytes),
                  "--output", str(body), "--write-out", "%{http_code}\n%{url_effective}",
-                 "--", url], capture_output=True, timeout=31, check=False)
+                 "--", url]
+        try:
+            result = subprocess.run(argv, capture_output=True, timeout=31, check=False)
         except FileNotFoundError:
+            report_command_failure(argv, directory)
             raise health.FeedError("curl executable not found on PATH") from None
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            report_command_failure(argv, directory, exc.stderr)
             raise health.FeedError("curl feed request timed out") from None
         if result.returncode:
-            raise health.FeedError(f"curl exit {result.returncode}: {result.stderr.decode('utf-8', 'replace').rstrip()}")
+            report_command_failure(argv, directory, result.stderr)
+            raise health.FeedError(f"curl exit {result.returncode}")
         status_text, _, final_url = result.stdout.partition(b"\n")
         if not status_text.isdigit() or not final_url:
             raise health.FeedError("curl returned no HTTP status or effective URL")
         status = int(status_text)
         if status >= 400:
+            report_command_failure(argv, directory, result.stderr)
             return feedparser.FeedParserDict(status=status, entries=[])
         with body.open("rb") as stream:
             raw = stream.read(max_bytes + 1)

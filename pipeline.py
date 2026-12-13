@@ -10,6 +10,7 @@ import io
 import re
 import time
 import subprocess
+from command_diagnostics import report_command_failure
 import tempfile
 import sys
 import warnings
@@ -648,20 +649,22 @@ def fetch_curl(url, deadline, *, user_agent=HEADERS['User-Agent']):
     with tempfile.TemporaryDirectory() as directory:
         body = Path(directory) / "body"
         headers = Path(directory) / "headers"
-        try:
-            result = subprocess.run(
-                ["curl", "--disable", "--silent", "--show-error",
+        argv = ["curl", "--disable", "--silent", "--show-error",
                  "--proto", "=http,https", "--connect-timeout", "10",
                  "--max-time", str(remaining), "--max-filesize", str(MAX_BYTES),
                  *(["--user-agent", user_agent] if user_agent is not None else []),
                  "--dump-header", str(headers), "--output", str(body),
-                 "--write-out", "%{http_code}", "--", url],
-                capture_output=True, timeout=remaining + 1, check=False)
+                 "--write-out", "%{http_code}", "--", url]
+        try:
+            result = subprocess.run(argv, capture_output=True, timeout=remaining + 1, check=False)
         except FileNotFoundError:
+            report_command_failure(argv, directory)
             raise FetchFailure("curl executable not found on PATH")
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            report_command_failure(argv, directory, exc.stderr)
             raise FetchFailure("Download deadline exceeded")
         if result.returncode:
+            report_command_failure(argv, directory, result.stderr)
             if result.returncode == 63:
                 raise FetchFailure("HTML exceeds size limit", permanent=True)
             raise FetchFailure(f"curl exit {result.returncode}")
@@ -673,6 +676,7 @@ def fetch_curl(url, deadline, *, user_agent=HEADERS['User-Agent']):
         if 300 <= status < 400 and response_headers.get("Location"):
             return None, normalize_url(response_headers["Location"], url), None
         if not 200 <= status < 300:
+            report_command_failure(argv, directory, result.stderr)
             raise FetchFailure(f"HTTP {status}", permanent=400 <= status < 500 and
                                status not in (408, 425, 429),
                                delay=retry_delay(response_headers.get("Retry-After")))
