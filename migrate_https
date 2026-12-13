@@ -34,7 +34,7 @@ def validate(url):
                  "%{http_code}\n%{url_effective}\n%{content_type}", "--", url],
                 capture_output=True, timeout=31, check=False)
             if result.returncode:
-                return f"curl exit {result.returncode}"
+                return f"curl exit {result.returncode}: {result.stderr.decode('utf-8', 'replace').rstrip()}"
             code, _, rest = result.stdout.partition(b"\n")
             final, _, media = rest.partition(b"\n")
             if not code.isdigit() or not final:
