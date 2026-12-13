@@ -254,7 +254,7 @@ def fetch_rss(url):
                  "--max-redirs", "5", "--proto", "=http,https",
                  "--proto-redir", "=http,https", "--connect-timeout", "10",
                  "--max-time", "30", "--max-filesize", str(max_bytes),
-                 "--output", str(body), "--write-out", "%{http_code}\n%{url_effective}",
+                 "--output", str(body), "--write-out", r"%{http_code}\n%{url_effective}",
                  "--", url]
         try:
             result = subprocess.run(argv, capture_output=True, timeout=31, check=False)
