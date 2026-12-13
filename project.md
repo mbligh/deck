@@ -175,8 +175,9 @@ it is not a lifetime count. Dry runs remain non-mutating.
 
 ### Raw and derived storage
 
-Ordinary fetch uses requests; Bloomberg and HTTPS subdomains of ft.com and economist.com use the
-standard `curl` executable from PATH (not cf-curl). FT and The Economist use curl's default
+Ordinary fetch uses requests; Bloomberg, F1Technical (bare and www hostnames),
+and HTTPS subdomains of ft.com and economist.com use the
+standard `curl` executable from PATH (not cf-curl). FT, The Economist and F1Technical use curl's default
 user agent; Bloomberg retains Deck's custom user agent. Both disable curl's
 user configuration and preserve queue-managed redirects, MIME and size limits. Hostname-based downloader dispatch is
 independent of subscription name and also applies to redirect hops and final
@@ -264,6 +265,7 @@ links, images and tables enabled; comments disabled.
 | BBC | Exclude iPlayer, Sounds, audio, programmes and /news/videos/ pages; normalize BBC tracking params; normalize primary-article single-photo figure cards, discard explicit no-script placeholders, and restore captions/credits beside retained photos after extraction |
 | Bloomberg | Business news RSS feed; reject /news/audio/ and /news/videos/; standard curl fetch |
 | FT / Economist | HTTPS URLs on subdomains of ft.com and economist.com use standard curl with its default user agent |
+| F1Technical | Bare and www hostnames use the same standard curl transport and default user agent |
 | Slashdot | Isolate a unique article div.p story body and use shared normalization; fall back for unusual layouts |
 | The Register | Prefer primary article, use unique main article .bodytext fallback; avoid extracting the homepage/recommendations |
 | Guardian | Recover missing unique lead figure from explicitly marked article media, preserving caption/credit |
@@ -386,7 +388,7 @@ designed as production features.
 ### Installation
 
 Install dependencies listed in requirements.txt (system packages preferred
-where available), Python 3.13 target; install curl for Bloomberg, FT and The Economist. Put the
+where available), Python 3.13 target; install curl for Bloomberg, FT, The Economist and F1Technical. Put the
 Atlas URI on a single line in ~/.mongodb/deck (chmod 600), with readWrite
 access to Deck. Never commit credentials. Fresh databases need
 `./migrate_catalog --apply` initialization before starting workers.

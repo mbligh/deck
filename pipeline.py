@@ -398,7 +398,8 @@ def downloader_for(url):
     host = urlsplit(url).hostname
     if youtube_video_id(url):
         return YouTubeDownloader()
-    if host and host.endswith(('.ft.com', '.economist.com')) and urlsplit(url).scheme == 'https':
+    if host in ('f1technical.net', 'www.f1technical.net') or (
+            host and host.endswith(('.ft.com', '.economist.com')) and urlsplit(url).scheme == 'https'):
         return DefaultCurlDownloader()
     if host in LWN_HOSTS:
         return LWNDownloader()

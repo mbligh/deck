@@ -495,6 +495,17 @@ class QueueTests(unittest.TestCase):
                     "https://www.economist.com.example.org/a"):
             self.assertIs(type(p.downloader_for(url)), p.Downloader)
 
+    def test_f1technical_curl_dispatch(self):
+        for host in ("f1technical.net", "www.f1technical.net"):
+            for scheme in ("https", "http"):
+                url = f"{scheme}://{host}/news/29662"
+                adapter = p.downloader_for(url)
+                self.assertIsInstance(adapter, p.DefaultCurlDownloader)
+                with patch.object(p, "fetch_curl", return_value=(b"html", None, "text/html")) as fetch:
+                    self.assertEqual(adapter.fetch(url, Mock(), 123), (b"html", None, "text/html"))
+                    fetch.assert_called_once_with(url, 123, user_agent=None)
+        self.assertIs(type(p.downloader_for("https://www.f1technical.net.example.org/a")), p.Downloader)
+
     def test_ft_curl_uses_default_user_agent(self):
         url = "https://www.ft.com/content/a"
         with patch.object(p.subprocess, "run", return_value=Mock(returncode=7)) as run:
