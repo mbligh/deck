@@ -1079,7 +1079,22 @@ def restore_lead_figure(cooked, article, selector):
 
 
 def generic_lead_figure(article):
-    """Select a unique direct-child lead photo before substantive article prose."""
+    """Select a unique explicitly marked or direct-child article lead photo."""
+    # Condé Nast's shared content-header component (e.g. Epicurious and
+    # Wired) places the lead photo inside nested picture/layout wrappers.
+    # Limit recovery to a single marked asset in the primary article header.
+    assets = [node for node in article.select('header [data-testid="ContentHeaderLeadAsset"]')
+              if node.find_parent("article") is article]
+    if len(assets) == 1:
+        asset = assets[0]
+        images = asset.find_all("img")
+        if len(images) == 1 and not asset.find(["video", "audio", "svg", "canvas", "iframe"]):
+            try:
+                parts = urlsplit(images[0].get("src", ""))
+            except ValueError:
+                parts = None
+            if parts and parts.scheme in ("http", "https") and parts.hostname:
+                return asset
     first_prose = next((p for p in article.find_all("p")
                         if not p.find_parent(["header", "figure"]) and len(p.get_text(strip=True)) >= 40), None)
     figures = []

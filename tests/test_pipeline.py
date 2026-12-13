@@ -814,6 +814,42 @@ class XKCDTests(unittest.TestCase):
                 adapter.parse_html(html, base_url="https://xkcd.com/1/")
 
 
+class SharedHeaderLeadTests(unittest.TestCase):
+    def test_recover_nested_recipe_lead_without_publisher_specific_adapter(self):
+        prose = "This paragraph describes the recipe and its preparation. " * 8
+        url = "https://www.epicurious.com/recipes/food/views/example"
+        raw = f"""<main><article data-testid="RecipePageArticle">
+          <header><h1>Example recipe</h1><div><div data-testid="ContentHeaderLeadAsset">
+            <span><picture><source srcset="/wide.jpg 1280w">
+            <img data-src="/recipe.jpg" alt="Finished dish"></picture></span>
+          </div></div></header><div><p>{prose}</p></div></article>
+          <div data-testid="ContentHeaderLeadAsset"><img src="/recommendation.jpg"></div>
+          </main>"""
+        for host in (url, "https://example.com/story/test"):
+            with self.subTest(host=host):
+                result = p.downloader_for(host).parse_html(raw, base_url=host)
+                for field in ("cooked", "markdown"):
+                    output = result[field]
+                    self.assertEqual(output.count("/recipe.jpg"), 1)
+                    self.assertIn("Finished dish", output)
+                    self.assertNotIn("recommendation.jpg", output)
+                    self.assertLess(output.index("/recipe.jpg"), output.index("This paragraph"))
+
+    def test_ambiguous_or_mixed_header_assets_not_recovered(self):
+        for header in (
+            '<div data-testid="ContentHeaderLeadAsset"><img src="https://example.com/a.jpg"></div>'
+            '<div data-testid="ContentHeaderLeadAsset"><img src="https://example.com/b.jpg"></div>',
+            '<div data-testid="ContentHeaderLeadAsset"><img src="https://example.com/a.jpg">'
+            '<img src="https://example.com/b.jpg"></div>',
+            '<div data-testid="ContentHeaderLeadAsset"><img src="https://example.com/a.jpg">'
+            '<video></video></div>',
+        ):
+            with self.subTest(header=header):
+                soup = p.BeautifulSoup(f"<article><header>{header}</header>"
+                                       "<p>Article prose.</p></article>", "html.parser")
+                self.assertIsNone(p.generic_lead_figure(soup.article))
+
+
 class WiredTests(unittest.TestCase):
     def test_coupon_and_discount_stories_excluded_at_indexing(self):
         db = mongomock.MongoClient().deck
