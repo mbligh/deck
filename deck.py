@@ -262,7 +262,7 @@ def fetch_rss(url):
         except subprocess.TimeoutExpired:
             raise health.FeedError("curl feed request timed out") from None
         if result.returncode:
-            raise health.FeedError(f"curl exit {result.returncode}")
+            raise health.FeedError(f"curl exit {result.returncode}: {result.stderr.decode('utf-8', 'replace').rstrip()}")
         status_text, _, final_url = result.stdout.partition(b"\n")
         if not status_text.isdigit() or not final_url:
             raise health.FeedError("curl returned no HTTP status or effective URL")
