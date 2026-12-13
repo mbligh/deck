@@ -30,7 +30,7 @@ def validate(url):
                  "--max-redirs", "5", "--proto", "=https", "--proto-redir", "=https",
                  "--connect-timeout", "10", "--max-time", "30", "--max-filesize",
                  str(MAX_BYTES), "--output", str(body), "--write-out",
-                 "%{http_code}\n%{url_effective}\n%{content_type}", "--", url]
+                 r"%{http_code}\n%{url_effective}\n%{content_type}", "--", url]
         try:
             result = subprocess.run(argv, capture_output=True, timeout=31, check=False)
             if result.returncode:
