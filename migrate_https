@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Validate HTTPS equivalents of HTTP RSS subscriptions and optionally migrate them."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import subprocess
+import tempfile
+from urllib.parse import urlsplit, urlunsplit
+
+import feedparser
+from pymongo.errors import DuplicateKeyError
+import catalog
+import deck
+import health
+
+MAX_BYTES = 8 * 1024 * 1024
+
+
+def https_url(url):
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(scheme="https")) if parts.scheme == "http" and parts.hostname else None
+
+
+def validate(url):
+    """Use ordinary TLS-verified curl, never downgrade to HTTP or accept HTML."""
+    with tempfile.TemporaryDirectory() as directory:
+        body = Path(directory) / "feed"
+        try:
+            result = subprocess.run(
+                ["curl", "--disable", "--silent", "--show-error", "--location",
+                 "--max-redirs", "5", "--proto", "=https", "--proto-redir", "=https",
+                 "--connect-timeout", "10", "--max-time", "30", "--max-filesize",
+                 str(MAX_BYTES), "--output", str(body), "--write-out",
+                 "%{http_code}\n%{url_effective}\n%{content_type}", "--", url],
+                capture_output=True, timeout=31, check=False)
+            if result.returncode:
+                return f"curl exit {result.returncode}"
+            code, _, rest = result.stdout.partition(b"\n")
+            final, _, media = rest.partition(b"\n")
+            if not code.isdigit() or not final:
+                return "missing HTTP status or effective URL"
+            if not 200 <= int(code) < 300:
+                return f"HTTP {int(code)}"
+            target = final.decode("utf-8")
+            if urlsplit(target).scheme != "https":
+                return "redirected to non-HTTPS"
+            with body.open("rb") as stream:
+                raw = stream.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                return "feed exceeds size limit"
+            feed = feedparser.parse(raw, response_headers={"content-location": target,
+                                                          "content-type": media.decode("ascii", "replace")})
+            if not feed.get("version", "").startswith(("rss", "atom")):
+                return "not an RSS/Atom feed"
+            if feed.get("bozo") and not feed.entries:
+                return "feed parse failed"
+            return None
+        except subprocess.TimeoutExpired:
+            return "curl timed out"
+        except FileNotFoundError:
+            return "curl or response file unavailable"
+        except Exception as exc:
+            return type(exc).__name__
+
+
+def migrate(db, *, apply=False, sources=(), workers=6, probe=validate):
+    catalog.require_ready(db)
+    rows = list(db.subscriptions.find({}, {"name": 1, "format": 1, "urls": 1}))
+    selected = [r for r in rows if r.get("format") == "RSS" and
+                (not sources or r["name"] in sources)]
+    if set(sources) - {r["name"] for r in selected}:
+        raise ValueError("Unknown or non-RSS source")
+    owners = {url: r["_id"] for r in rows for url in r.get("urls", [])}
+    candidates = {https_url(url) for r in selected for url in r.get("urls", [])
+                  if https_url(url)}
+    results = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for url, error in zip(sorted(candidates), pool.map(probe, sorted(candidates))):
+            results[url] = error
+            print(f"{'VALID' if error is None else 'FAILED'} {health.public_url(url)}"
+                  + (f": {error}" if error else ""), flush=True)
+    counts = {"migrated" if apply else "would_migrate": 0, "failed": 0, "conflicts": 0}
+    key = "migrated" if apply else "would_migrate"
+    for row in selected:
+        original = row.get("urls", [])
+        updated = list(original)
+        changed = []
+        for i, old in enumerate(original):
+            target = https_url(old)
+            if not target:
+                continue
+            if results[target] is not None:
+                counts["failed"] += 1
+                continue
+            if target in updated or (target in owners and owners[target] != row["_id"]):
+                counts["conflicts"] += 1
+                print(f"CONFLICT {row['name']}: {health.public_url(target)} already subscribed")
+                continue
+            updated[i] = target
+            changed.append((old, target))
+        if not changed:
+            continue
+        if apply:
+            try:
+                result = db.subscriptions.update_one(
+                    {"_id": row["_id"], "urls": original, "format": "RSS"},
+                    {"$set": {"urls": updated}})
+                if result.matched_count != 1:
+                    raise ValueError("subscription changed concurrently")
+            except (DuplicateKeyError, ValueError):
+                counts["conflicts"] += len(changed)
+                print(f"CONFLICT {row['name']}: subscription changed or duplicate URL")
+                continue
+        for old, target in changed:
+            owners[target] = row["_id"]
+            counts[key] += 1
+            print(f"{'MIGRATED' if apply else 'WOULD MIGRATE'} {row['name']}: "
+                  f"{health.public_url(old)} -> {health.public_url(target)}", flush=True)
+    print("HTTPS migration: " + ", ".join(f"{k}={v}" for k, v in counts.items()), flush=True)
+    return counts
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true", help="write validated changes to Atlas (default: preview)")
+    parser.add_argument("--source", action="append", default=[], help="restrict to an exact source name; repeatable")
+    parser.add_argument("--workers", type=int, default=6, help="parallel feed checks (default 6)")
+    args = parser.parse_args()
+    if not 1 <= args.workers <= 16:
+        parser.error("--workers must be between 1 and 16")
+    try:
+        counts = migrate(deck.get_database(), apply=args.apply, sources=args.source, workers=args.workers)
+        return int(bool(counts["failed"] or counts["conflicts"]))
+    except (RuntimeError, ValueError) as exc:
+        print(f"Migration failed: {exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -583,3 +583,15 @@ diagnostics, and ordinary queue backoff applies.
 Requeue previously failed LWN 403 downloads with
 `./download --source LWN --retry-failed`. The flag remains source-scoped and
 does not reset successful articles.
+
+### HTTP feed migration
+
+Run `./migrate_https` to validate equivalent HTTPS URLs for active RSS
+subscriptions without writing to Atlas. Run `./migrate_https --apply` to
+change only validated URLs, optionally with repeatable `--source NAME`.
+The executable uses standard TLS-verified curl, HTTPS-only redirects, bounded
+requests and feedparser validation. Source IDs, folder membership, article and
+read/bookmark records are unchanged. Duplicate URLs and concurrent subscription
+changes are reported instead of overwritten. Failed URLs are retained and
+the command exits nonzero if any endpoints fail or conflict. Old endpoint
+health telemetry remains historical; subsequent indexing records the new URL.
