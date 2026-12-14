@@ -1226,6 +1226,69 @@ def normalize_inline_figures(article, selector, *, defer_captions=False,
     return deferred
 
 
+def restore_missing_headings(cooked, article):
+    """Recover semantic headings only when their following prose survives intact.
+
+    Trafilatura can discard valid article headings even when it keeps the
+    following paragraph. Match a unique, substantial paragraph in both trees
+    rather than guessing positions or retaining arbitrary page headings.
+    """
+    if article is None or article.name != "article":
+        return cooked
+    heading_tags = ["h2", "h3", "h4", "h5", "h6"]
+    boundaries = heading_tags + ["h1", "p", "figure", "img", "table", "ul", "ol", "blockquote", "pre", "hr"]
+
+    def label(node):
+        return " ".join(node.get_text(" ", strip=True).split())
+
+    def in_article(node):
+        return node is not None and node.find_parent("article") is article
+
+    output = BeautifulSoup(cooked, "html.parser")
+    source_paragraphs = {}
+    target_paragraphs = {}
+    for node in article.find_all("p"):
+        if in_article(node):
+            source_paragraphs.setdefault(label(node), []).append(node)
+    for node in output.find_all("p"):
+        target_paragraphs.setdefault(label(node), []).append(node)
+
+    headings = [h for h in article.find_all(heading_tags) if in_article(h)]
+    counts = {}
+    for heading in headings:
+        text = label(heading)
+        counts[text] = counts.get(text, 0) + 1
+    existing = {label(node) for node in output.find_all(heading_tags + ["h1", "p", "li"])}
+    changed = False
+    for heading in headings:
+        text = label(heading)
+        if (not text or counts[text] != 1 or text in existing or
+                heading.find_parent(["header", "footer", "nav", "aside", "figure", "table", "ul", "ol", "blockquote"]) or
+                heading.find(["img", "video", "audio", "svg", "iframe", "a"])):
+            continue
+        normalized = text.casefold().rstrip(":")
+        if normalized in RELATED_HEADINGS or normalized.startswith(RELATED_PREFIXES):
+            continue
+        following = heading.find_next(boundaries)
+        if not in_article(following) or following.name != "p":
+            continue
+        anchor = label(following)
+        if (len(anchor) < 40 or len(source_paragraphs.get(anchor, [])) != 1 or
+                len(target_paragraphs.get(anchor, [])) != 1 or
+                not any(t.strip() for t in following.find_all(string=True) if not t.find_parent("a"))):
+            continue
+        target = target_paragraphs[anchor][0]
+        previous = target.find_previous_sibling()
+        if previous and previous.name in heading_tags + ["h1"]:
+            continue
+        new_heading = output.new_tag(heading.name)
+        new_heading.string = text
+        target.insert_before(new_heading)
+        existing.add(text)
+        changed = True
+    return str(output) if changed else cooked
+
+
 def normalize_bbc_figures(article):
     """Expose BBC's single-photo cards, ignoring only explicit placeholders."""
     captions = {}
@@ -1433,6 +1496,7 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
         if not BeautifulSoup(cooked, "html.parser").find("img"):
             raise ValueError("No article extracted")
     cooked = remove_related_sections(cooked)
+    cooked = restore_missing_headings(cooked, candidate)
     if captions:
         cooked = restore_photo_captions(cooked, captions)
     if npr_aliases:

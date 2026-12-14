@@ -923,6 +923,39 @@ class WiredTests(unittest.TestCase):
         self.assertEqual(str(soup), original)
 
 
+class HeadingRecoveryTests(unittest.TestCase):
+    def test_nested_semantic_headings_survive_in_order(self):
+        intro = "An architectural survey explains the history of converted buildings. " * 5
+        first = "The old station now serves as a family home with a redesigned interior. " * 5
+        second = "The former factory has tall windows and many spacious rooms. " * 5
+        raw = f"""<main><article><p>{intro}</p>
+          <div data-component="subheadline-block"><div><h2><span><b>Fire station, Sweden</b></span></h2></div></div>
+          <p>{first}</p><div><h3><span><b>Factory, Italy</b></span></h3></div><p>{second}</p>
+          </article><aside><h2>Unrelated material</h2></aside></main>"""
+        result = p.parse_html(raw, base_url="https://example.com/article")
+        cooked = p.BeautifulSoup(result["cooked"], "html.parser")
+        self.assertEqual([(h.name, h.get_text()) for h in cooked.select("h2,h3")],
+                         [("h2", "Fire station, Sweden"), ("h3", "Factory, Italy")])
+        self.assertIn("## Fire station, Sweden", result["markdown"])
+        self.assertIn("### Factory, Italy", result["markdown"])
+        self.assertLess(result["markdown"].index("Fire station, Sweden"), result["markdown"].index("The old station"))
+        self.assertLess(result["markdown"].index("Factory, Italy"), result["markdown"].index("The former factory"))
+        self.assertNotIn("Unrelated material", result["markdown"])
+
+    def test_only_unique_adjacent_prose_anchors_and_no_duplicates(self):
+        prose = "A substantial paragraph that provides a unique anchor for the heading."
+        duplicate = "A repeated paragraph that cannot uniquely identify the correct position."
+        missing = "A paragraph the extractor has removed entirely, so it cannot be an anchor."
+        source = p.BeautifulSoup(f"""<article><h2>Existing title</h2><p>{prose}</p>
+          <h2>Ambiguous title</h2><p>{duplicate}</p><p>{duplicate}</p>
+          <h2>Missing content</h2><p>{missing}</p>
+          <h2>Related articles</h2><p>Distinct prose around a recommendation block that should not be recovered.</p>
+          <h2>Media title</h2><figure><img src="/test.jpg"></figure><p>Unique prose following a media item, not immediately after the heading.</p>
+          </article>""", "html.parser")
+        cooked = f"<html><body><h2>Existing title</h2><p>{prose}</p><p>{duplicate}</p><p>Distinct prose around a recommendation block that should not be recovered.</p><p>Unique prose following a media item, not immediately after the heading.</p></body></html>"
+        self.assertEqual(p.restore_missing_headings(cooked, source.article), cooked)
+
+
 class BBCFigureTests(unittest.TestCase):
     def test_bbc_placeholder_cards_and_repeated_captions(self):
         from dashboard.server import sanitize

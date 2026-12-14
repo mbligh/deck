@@ -242,6 +242,11 @@ links, images and tables enabled; comments disabled.
   Preserve captions and avoid duplicate responsive
   variants. A unique headline and unambiguous lead image can qualify a short
   or image-only article without substantial prose.
+- Restore missing semantic section headings (H2–H6) within the selected
+  primary article when the immediately following substantive paragraph matches
+  exactly and uniquely in both source and extracted HTML. Preserve the original
+  heading level, avoid duplicate or ambiguous headings, and do not recover
+  recommendation, navigation or media headings. Never guess a heading position.
 - Structured content extraction is opt-in by hostname. The initial generic
   renderer supports Schema.org Recipe JSON-LD (including graph/mainEntity,
   grouped instructions and flat ingredient lists). Construct safe semantic HTML
