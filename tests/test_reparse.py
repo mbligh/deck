@@ -16,7 +16,7 @@ class ReparseTests(unittest.TestCase):
 
     def test_reparse(self):
         before = self.db.articles.find_one()
-        with patch.object(pipeline.trafilatura, "extract", return_value="<p>New article</p>"):
+        with patch.object(pipeline, "parser_for", return_value="trafilatura"), patch.object(pipeline.trafilatura, "extract", return_value="<p>New article</p>"):
             counts = pipeline.reparse(self.db, ["Slashdot"])
         self.assertEqual(counts["succeeded"], 1)
         after = self.db.articles.find_one()
@@ -30,7 +30,7 @@ class ReparseTests(unittest.TestCase):
         self.db.articles.update_one({}, {"$set": {
             "download.final_url": "https://redirect.test/news/item",
             "raw_html": b'<article><p>Article <a href="other">link</a></p></article>'}})
-        with patch.object(pipeline.trafilatura, "extract", return_value="<p>New</p>") as extract:
+        with patch.object(pipeline, "parser_for", return_value="trafilatura"), patch.object(pipeline.trafilatura, "extract", return_value="<p>New</p>") as extract:
             pipeline.reparse(self.db)
         self.assertIn('href="https://redirect.test/news/other"', extract.call_args.args[0])
 
@@ -42,7 +42,7 @@ class ReparseTests(unittest.TestCase):
 
     def test_failure(self):
         self.db.articles.update_one({}, {"$set": {"cooked": "old", "markdown": "old"}})
-        with patch.object(pipeline.trafilatura, "extract", return_value=None):
+        with patch.object(pipeline, "parser_for", return_value="trafilatura"), patch.object(pipeline.trafilatura, "extract", return_value=None):
             self.assertEqual(pipeline.reparse(self.db)["failed"], 1)
         row = self.db.articles.find_one()
         self.assertNotIn("cooked", row)
@@ -53,7 +53,7 @@ class ReparseTests(unittest.TestCase):
     def test_concurrent_parse(self):
         before = self.db.articles.find_one()
         self.db.articles.update_one({}, {"$set": {"parse.status": "failed"}})
-        with patch.object(pipeline.trafilatura, "extract", return_value="<p>New</p>"):
+        with patch.object(pipeline, "parser_for", return_value="trafilatura"), patch.object(pipeline.trafilatura, "extract", return_value="<p>New</p>"):
             self.assertEqual(pipeline.parse_article(self.db, before), "changed")
         self.assertNotIn("cooked", self.db.articles.find_one())
 
@@ -72,7 +72,7 @@ class ReparseTests(unittest.TestCase):
         self.db.articles.update_one({}, {"$set": {
             "url": "https://www.bbc.co.uk/news/videos/example",
             "cooked": "stale", "markdown": "stale"}})
-        with patch.object(pipeline.trafilatura, "extract") as extract:
+        with patch.object(pipeline, "parser_for", return_value="trafilatura"), patch.object(pipeline.trafilatura, "extract") as extract:
             counts = pipeline.reparse(self.db)
         extract.assert_not_called()
         self.assertEqual(counts["skipped"], 1)
@@ -85,7 +85,7 @@ class ReparseTests(unittest.TestCase):
         import io
         from contextlib import redirect_stderr
         log = io.StringIO()
-        with patch.object(pipeline.trafilatura, "extract", side_effect=ValueError("No useful text")):
+        with patch.object(pipeline, "parser_for", return_value="trafilatura"), patch.object(pipeline.trafilatura, "extract", side_effect=ValueError("No useful text")):
             with redirect_stderr(log):
                 pipeline.reparse(self.db)
         self.assertIn("ValueError: No useful text", log.getvalue())
@@ -113,7 +113,7 @@ class ReparseTests(unittest.TestCase):
         for key in ("download", "parse", "cooked", "read_seq"):
             self.assertEqual(row[key], before[key])
         self.assertEqual(pipeline.compact_raw_html(self.db)["compacted"], 0)
-        with patch.object(pipeline.trafilatura, "extract", return_value="<p>New</p>"):
+        with patch.object(pipeline, "parser_for", return_value="trafilatura"), patch.object(pipeline.trafilatura, "extract", return_value="<p>New</p>"):
             self.assertEqual(pipeline.reparse(self.db)["succeeded"], 1)
 
     def test_unknown_and_corrupt_encoding(self):

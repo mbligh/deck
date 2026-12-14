@@ -17,6 +17,7 @@ import warnings
 from contextlib import contextmanager
 import browser_fetch
 import structured_content
+from article_parsers import parser_for, extract_readability, ReadabilityError
 
 from bs4 import BeautifulSoup, Tag, NavigableString, Comment, MarkupResemblesLocatorWarning
 from pymongo import ReturnDocument
@@ -1399,7 +1400,10 @@ def restore_photo_captions(cooked, captions):
 
 def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
                inline_figure_selector=None, bbc_figures=False, smithsonian_figures=False,
-               npr_figures=False, base_url=None):
+               npr_figures=False, base_url=None, parser=None):
+    parser = parser or parser_for(base_url)
+    if parser not in ("readability", "trafilatura"):
+        raise ValueError("Unknown article parser")
     # Use an HTML parser that closes legacy implicitly closed paragraphs,
     # including nested p tags introduced by older raw-HTML cleanup.
     soup = BeautifulSoup(raw, "lxml")
@@ -1468,7 +1472,34 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
         if inline_figure_selector:
             normalize_inline_figures(candidate, inline_figure_selector)
         normalize_wrapped_images(candidate)
+    readability_failed = False
+
     def extract(node):
+        nonlocal readability_failed
+        cooked = None
+        if parser == "readability" and not readability_failed:
+            try:
+                cooked = extract_readability(str(node), base_url)
+            except ReadabilityError as exc:
+                print(f"PARSE FALLBACK {base_url or '(no URL)'}: {exc}", file=sys.stderr, flush=True)
+                readability_failed = True
+            if cooked:
+                extracted = BeautifulSoup(cooked, "html.parser")
+                # Readability adds a generated page wrapper. Remove only
+                # layout-only containers, leaving all semantic blocks intact.
+                for div in reversed(extracted.find_all("div")):
+                    children = div.find_all(recursive=False)
+                    if children and all(child.name in {
+                            "div", "article", "section", "header", "p", "h1", "h2", "h3", "h4", "h5", "h6",
+                            "figure", "table", "ul", "ol", "blockquote", "pre", "hr"
+                    } for child in children) and not any(
+                        isinstance(child, NavigableString) and child.strip() for child in div.contents
+                    ):
+                        div.unwrap()
+                cooked = str(extracted)
+                if extracted.get_text(strip=True) or any(
+                        img.get("src") in captions for img in extracted.find_all("img")):
+                    return cooked
         cooked = trafilatura.extract(
             str(node), output_format="html", favor_precision=True, include_formatting=True,
             include_links=True, include_images=True, include_tables=True,

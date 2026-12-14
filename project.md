@@ -29,7 +29,7 @@ RSS/Atom / custom source
                                             |
                                cleaned gzip HTML -> Atlas raw_html
                                             |
-                               Trafilatura -> cooked HTML
+                               Readability (default) / Trafilatura -> cooked HTML
                                             +-> markdownify -> Markdown
                                             |
                        ./reparse ------------+
@@ -50,7 +50,8 @@ RSS/Atom / custom source
 | `dashboard/read_state.py` | Per-user/per-source high-water marks and read ranges |
 | `dashboard/discovery.py` | Feed URL autodiscovery and external feed-directory search |
 | `dashboard/static/` | Static index.html, style.css, app.js, and red mixer-slider SVG favicon |
-| `metadata/sites.json` | Site throttling policy; identical configuration required across workers |
+| `metadata/sites.json` | Site throttling and exact-host parser overrides; identical configuration required across workers |
+| `article_parsers.py`, `readability_extract.js` | Configurable extractor selection; offline Node/JSDOM invocation of pinned Mozilla Readability |
 | `metadata/sources`, historical data/metadata exports | Legacy migration/reference material, **not** the active source registry |
 | `tests/` | Python unittest/mongomock tests and dependency-free Node JavaScript tests |
 
@@ -189,7 +190,7 @@ URL parsing. Fetch returns bytes or a redirect, with MIME/status validation.
 
 The successful download is saved before extraction. Parse states are pending,
 succeeded, failed or skipped; the next downloader invocation can recover
-pending parses. Trafilatura (minimum 2.4 in requirements) produces HTML
+pending parses. Mozilla Readability by default (or Trafilatura 2.4+ as fallback/override) produces HTML
 `cooked`, and markdownify converts that HTML into `markdown`. Their combined
 UTF-8 size is limited to 4 MiB. Failures record a bounded parse.error, omit
 derived content and clear stale derived fields; download status/raw HTML are
@@ -211,8 +212,16 @@ discarded rather than stored as blobs.
 Prefer robust generic fixes over new site-specific rules. BeautifulSoup
 preprocesses HTML using the lxml HTML parser to recover implicitly closed
 paragraphs (including nested legacy paragraphs in stored raw HTML), then
-Trafilatura runs with favor_precision, formatting,
-links, images and tables enabled; comments disabled.
+the selected general extractor runs. Mozilla Readability is the global default,
+using the pinned 0.6.0 upstream JS source and the system JSDOM DOM library in
+a bounded subprocess without script execution or remote resource fetching.
+The legacy Trafilatura engine uses favor_precision, formatting, links, images
+and tables enabled; comments disabled. Exact-host `parser_overrides` and
+`default_parser` in metadata/sites.json configure the engine. A failed or empty
+Readability extraction falls back to Trafilatura; dependency/process failures
+are reported. Existing specialized structured/media parsers take precedence.
+Both engines use shared HTML postprocessing and Markdownify. Existing stored
+articles are unchanged until explicitly reparsed.
 
 - Remove navigation, footer, aside, interactive and aria-hidden/visually-hidden
   elements, scripts, styles, noscript and iframe before extraction.
@@ -397,7 +406,7 @@ designed as production features.
 ### Installation
 
 Install dependencies listed in requirements.txt (system packages preferred
-where available), Python 3.13 target; install curl for Bloomberg, FT, The Economist and F1Technical. Put the
+where available), Python 3.13 target; install Debian nodejs and node-jsdom for default extraction (no npm install); install curl for Bloomberg, FT, The Economist and F1Technical. Put the
 Atlas URI on a single line in ~/.mongodb/deck (chmod 600), with readWrite
 access to Deck. Never commit credentials. Fresh databases need
 `./migrate_catalog --apply` initialization before starting workers.
@@ -491,7 +500,7 @@ python3 -m unittest discover -s tests -v
 node --test tests/*.js
 ```
 
-Node is only a development/test tool; no npm packages or runtime Node server.
+Node is used for offline parsing and tests; no runtime Node server or npm installation is required on Debian.
 Tests mock HTTP and Atlas and cover normalization, queue/retry, extraction,
 images, read state, navigation, discovery/OPML, catalog rename and migration
 interruption/resume. The numeric catalog change was tested with 103 Python

@@ -194,7 +194,7 @@ class QueueTests(unittest.TestCase):
 
     def test_visually_hidden_metadata_removed(self):
         raw = b'<article><div data-testid="metadata"><ul><li><div class="visually-hidden">Published</div><time data-testid="timestamp">10 December 2026</time></li></ul></div><p>Real article.</p><ul><li>Actual fact</li></ul></article>'
-        with patch.object(p.trafilatura, "extract", return_value="<p>Real article.</p>") as extract:
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value="<p>Real article.</p>") as extract:
             p.Downloader().parse_html(raw)
         cleaned = extract.call_args.args[0]
         self.assertNotIn("Published", cleaned)
@@ -207,7 +207,7 @@ class QueueTests(unittest.TestCase):
         prose = "Actual article prose. " * 20
         raw = f'<main><article><h1>Story</h1><p>{prose}</p></article><article><h2>Other</h2><p>{prose}</p></article></main>'
         self.assertEqual(p.primary_article(BeautifulSoup(raw, "html.parser")).h1.text, "Story")
-        with patch.object(p.trafilatura, "extract", return_value="<p>Actual article prose.</p>") as extract:
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value="<p>Actual article prose.</p>") as extract:
             p.parse_html(raw)
             self.assertNotIn("Other", extract.call_args.args[0])
         ambiguous = raw.replace("<h2>Other</h2>", "<h1>Other</h1>")
@@ -220,12 +220,12 @@ class QueueTests(unittest.TestCase):
         raw = f'<main><article><h1>Story</h1><div class="bodytext"><p>{prose}</p></div></article><section>TOP STORIES</section></main>'
         adapter = p.downloader_for("https://www.theregister.com/news/a")
         self.assertIsInstance(adapter, p.RegisterDownloader)
-        with patch.object(p.trafilatura, "extract", side_effect=[None, "<p>Actual article prose.</p>"]) as extract:
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", side_effect=[None, "<p>Actual article prose.</p>"]) as extract:
             result = adapter.parse_html(raw)
             self.assertIn("Actual article prose", result["markdown"])
             self.assertNotIn("TOP STORIES", extract.call_args.args[0])
             self.assertNotIn("<h1>", extract.call_args.args[0])
-        with patch.object(p.trafilatura, "extract", return_value=None):
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value=None):
             with self.assertRaises(ValueError):
                 adapter.parse_html(raw)
 
@@ -239,7 +239,7 @@ class QueueTests(unittest.TestCase):
           <img srcset="data:image/png;base64,abc 1x, next.jpg 2x">
           <blockquote cite="../quote">Quote</blockquote>
         </article></body></html>"""
-        with patch.object(p.trafilatura, "extract", return_value="<p>Article</p>") as extract:
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value="<p>Article</p>") as extract:
             p.parse_html(raw, base_url="https://example.com/news/item")
         soup = BeautifulSoup(extract.call_args.args[0], "html.parser")
         self.assertEqual([a["href"] for a in soup.find_all("a")], [
@@ -296,7 +296,7 @@ class QueueTests(unittest.TestCase):
           <table><tbody><tr><td><a href="photo.jpg"><img src="photo.jpg" alt="Photo"></a></td></tr>
           <tr><td><i>A useful caption</i></td></tr></tbody></table>
           <p>More article prose explaining the details of the photograph and its context.</p></article></body></html>"""
-        with patch.object(p.trafilatura, "extract", return_value="<p>Article</p>") as extract:
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value="<p>Article</p>") as extract:
             p.parse_html(raw, base_url="https://example.com/news/item")
         soup = BeautifulSoup(extract.call_args.args[0], "html.parser")
         self.assertIsNone(soup.table)
@@ -376,7 +376,7 @@ class QueueTests(unittest.TestCase):
         before = str(soup)
         p.normalize_paragraphs(soup)
         self.assertEqual(str(soup), before)
-        with patch.object(p.trafilatura, "extract", return_value="<p>Extracted</p>") as extract:
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value="<p>Extracted</p>") as extract:
             p.Downloader().parse_html('<div class="p">One <a href="/a">link</a> here.</div>')
         self.assertIn('<p>One <a href="/a">link</a> here.</p>', extract.call_args.args[0])
 
@@ -526,14 +526,14 @@ class QueueTests(unittest.TestCase):
 
     def test_extraction_failure_omits_cooked(self):
         self.db.articles.update_one({}, {"$set": {"download.status": "succeeded", "raw_html": b"<html></html>", "cooked": "stale", "markdown": "stale"}})
-        with patch.object(p.trafilatura, "extract", return_value=None):
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value=None):
             p.parse_pending(self.db)
         row = self.db.articles.find_one()
         self.assertEqual(row["parse"]["status"], "failed")
         self.assertNotIn("cooked", row)
 
     def test_trafilatura_output(self):
-        with patch.object(p.trafilatura, "extract", return_value="<p>Extracted article</p>") as extract:
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value="<p>Extracted article</p>") as extract:
             result = p.parse_html(b"<html><nav>Menu</nav><article>Article</article></html>")
         self.assertEqual(result["cooked"], "<p>Extracted article</p>")
         self.assertEqual(result["markdown"], "Extracted article")
@@ -542,7 +542,7 @@ class QueueTests(unittest.TestCase):
         self.assertTrue(extract.call_args.kwargs["favor_precision"])
 
     def test_markdown_formatting(self):
-        with patch.object(p.trafilatura, "extract", return_value='<h2>Heading</h2><p><strong>Bold</strong> <a href="https://example.com">Link</a></p>') as extract:
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value='<h2>Heading</h2><p><strong>Bold</strong> <a href="https://example.com">Link</a></p>') as extract:
             result = p.parse_html(b"<article>Example</article>")
         self.assertIn("## Heading", result["markdown"])
         self.assertIn("**Bold**", result["markdown"])
@@ -551,7 +551,7 @@ class QueueTests(unittest.TestCase):
 
     def test_related_tail_cleanup(self):
         body = '<p>Article body</p><h2>Related topics</h2><ul><li><graphic src="/photo.jpg"/></li></ul>'
-        with patch.object(p.trafilatura, "extract", return_value=body):
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value=body):
             result = p.parse_html(b"<article>Example</article>")
         self.assertEqual(result["cooked"], "<p>Article body</p>")
         self.assertEqual(result["markdown"], "Article body")
@@ -703,12 +703,12 @@ class WrappedImageTests(unittest.TestCase):
 class GenericLeadFigureTests(unittest.TestCase):
     def test_standalone_lead_image_with_short_body(self):
         raw = '<main><article><img src="https://cdn.example.com/cartoon.png" alt="Cartoon"><header><h1>Weekly cartoon</h1><img src="https://cdn.example.com/avatar.png"></header><p>Short note.</p></article></main>'
-        with patch.object(p.trafilatura, "extract", return_value="<p>Short note.</p>"):
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value="<p>Short note.</p>"):
             result = p.parse_html(raw)
         self.assertIn("cartoon.png", result["cooked"])
         self.assertIn("cartoon.png", result["markdown"])
         self.assertNotIn("avatar.png", result["cooked"])
-        with patch.object(p.trafilatura, "extract", return_value=None):
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value=None):
             result = p.parse_html(raw)
         self.assertIn("cartoon.png", result["cooked"])
 
@@ -718,7 +718,7 @@ class GenericLeadFigureTests(unittest.TestCase):
         for contents in (image + image + f"<p>{prose}</p>",
                          image.replace('alt="Cartoon"', 'alt=""') + f"<p>{prose}</p>",
                          f"<p>{prose}</p>" + image):
-            with patch.object(p.trafilatura, "extract", return_value=f"<p>{prose}</p>"):
+            with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value=f"<p>{prose}</p>"):
                 result = p.parse_html(f"<main><article>{contents}</article></main>")
             self.assertNotIn("cartoon.png", result["cooked"])
 
@@ -727,13 +727,13 @@ class GenericLeadFigureTests(unittest.TestCase):
         lead = '<figure><img alt="Cover" src="https://cdn.example.com/cover.jpg?width=700"><figcaption>Photo caption</figcaption></figure>'
         raw = f'<main><article>{lead}<header><img src="https://cdn.example.com/avatar.jpg"><h1>Headline</h1></header><div><p>{prose}</p></div></article></main>'
         extracted = f"<p>{prose}</p>"
-        with patch.object(p.trafilatura, "extract", return_value=extracted):
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value=extracted):
             result = p.parse_html(raw)
         self.assertIn('cover.jpg?width=700', result["cooked"])
         self.assertIn('<figcaption>Photo caption</figcaption>', result["cooked"])
         self.assertIn('cover.jpg?width=700', result["markdown"])
         self.assertNotIn('avatar.jpg', result["cooked"])
-        with patch.object(p.trafilatura, "extract", return_value=extracted + '<img src="https://cdn.example.com/cover.jpg?width=400">'):
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value=extracted + '<img src="https://cdn.example.com/cover.jpg?width=400">'):
             result = p.parse_html(raw)
         self.assertEqual(result["cooked"].count("cover.jpg"), 1)
 
@@ -742,7 +742,7 @@ class GenericLeadFigureTests(unittest.TestCase):
         lead = '<figure><img src="https://cdn.example.com/cover.jpg"><figcaption>Caption</figcaption></figure>'
         for content in (lead + lead + f'<p>{prose}</p>', f'<p>{prose}</p>' + lead,
                         lead.replace('</figure>', '<img src="https://cdn.example.com/other.jpg"></figure>') + f'<p>{prose}</p>'):
-            with patch.object(p.trafilatura, "extract", return_value=f"<p>{prose}</p>"):
+            with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value=f"<p>{prose}</p>"):
                 result = p.parse_html(f"<main><article>{content}</article></main>")
             self.assertNotIn("cover.jpg", result["cooked"])
 
@@ -760,7 +760,7 @@ class LeadFigureTests(unittest.TestCase):
           </article><aside><img src="/sidebar.jpg"></aside></main>"""
         adapter = p.downloader_for("https://www.theguardian.com/food/example")
         self.assertIsInstance(adapter, p.GuardianDownloader)
-        with patch.object(p.trafilatura, "extract", return_value="<html><body><p>Recipe text</p></body></html>"):
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", return_value="<html><body><p>Recipe text</p></body></html>"):
             result = adapter.parse_html(raw, base_url="https://www.theguardian.com/food/example")
         self.assertIn("https://www.theguardian.com/photo.jpg", result["cooked"])
         self.assertIn("https://www.theguardian.com/photo.jpg", result["markdown"])
@@ -788,7 +788,7 @@ class XKCDTests(unittest.TestCase):
             <div id="footnote">Netscape Navigator boilerplate</div></div>"""
         adapter = p.downloader_for(url)
         self.assertIsInstance(adapter, p.XKCDDownloader)
-        with patch.object(p.trafilatura, "extract", side_effect=AssertionError("Not prose")):
+        with patch.object(p, "parser_for", return_value="trafilatura"), patch.object(p.trafilatura, "extract", side_effect=AssertionError("Not prose")):
             result = adapter.parse_html(raw, base_url=url)
         self.assertEqual(result["parse.status"], "succeeded")
         self.assertIn("https://imgs.xkcd.com/comics/example.png", result["markdown"])
@@ -841,7 +841,11 @@ class SharedHeaderLeadTests(unittest.TestCase):
                 result = p.downloader_for(host).parse_html(raw, base_url=host)
                 for field in ("cooked", "markdown"):
                     output = result[field]
-                    self.assertEqual(output.count("/recipe.jpg"), 1)
+                    if field == "cooked":
+                        images = p.BeautifulSoup(output, "html.parser").select("img[src$='/recipe.jpg']")
+                        self.assertEqual(len(images), 1)
+                    else:
+                        self.assertEqual(output.count("/recipe.jpg"), 1)
                     self.assertIn("Finished dish", output)
                     self.assertNotIn("recommendation.jpg", output)
                     self.assertLess(output.index("/recipe.jpg"), output.index("This paragraph"))
@@ -936,8 +940,8 @@ class HeadingRecoveryTests(unittest.TestCase):
         cooked = p.BeautifulSoup(result["cooked"], "html.parser")
         self.assertEqual([(h.name, h.get_text()) for h in cooked.select("h2,h3")],
                          [("h2", "Fire station, Sweden"), ("h3", "Factory, Italy")])
-        self.assertIn("## Fire station, Sweden", result["markdown"])
-        self.assertIn("### Factory, Italy", result["markdown"])
+        self.assertRegex(result["markdown"], r"## (?:\*\*)?Fire station, Sweden")
+        self.assertRegex(result["markdown"], r"### (?:\*\*)?Factory, Italy")
         self.assertLess(result["markdown"].index("Fire station, Sweden"), result["markdown"].index("The old station"))
         self.assertLess(result["markdown"].index("Factory, Italy"), result["markdown"].index("The former factory"))
         self.assertNotIn("Unrelated material", result["markdown"])
