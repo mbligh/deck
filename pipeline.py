@@ -243,6 +243,11 @@ class WiredDownloader(Downloader):
                           base_url=base_url)
 
 
+class ArsTechnicaDownloader(Downloader):
+    def parse_html(self, raw, *, base_url=None):
+        return parse_html(raw, ars_figures=True, base_url=base_url)
+
+
 class StructuredContentDownloader(Downloader):
     """Opt-in to structured content when a complete supported entity exists."""
     def parse_html(self, raw, *, base_url=None):
@@ -415,6 +420,8 @@ def downloader_for(url):
         return GuardianDownloader()
     if host in ("wired.com", "www.wired.com"):
         return WiredDownloader()
+    if host in ("arstechnica.com", "www.arstechnica.com"):
+        return ArsTechnicaDownloader()
     if host in ("epicurious.com", "www.epicurious.com"):
         return StructuredContentDownloader()
     if host in ("npr.org", "www.npr.org"):
@@ -1405,6 +1412,80 @@ def normalize_bbc_news_blocks(article, captions):
                 wrapper.unwrap()
 
 
+
+def normalize_ars_figures(article):
+    """Normalize Ars lightboxes without retaining responsive duplicates or avatars."""
+    soup = BeautifulSoup("", "html.parser")
+    lead = None
+    headers = [h for h in article.find_all("header") if h.find_parent("article") is article]
+    if len(headers) == 1:
+        header = headers[0]
+        lightboxes = header.select(".ars-lightbox")
+        if len(lightboxes) == 1:
+            box = lightboxes[0]
+            images = box.select("img.intro-image")
+            if len(images) == 1 and not box.find(["video", "audio", "svg", "canvas", "iframe"]):
+                image = images[0]
+                link = image.find_parent("a")
+                variants = [img for img in box.find_all("img") if img is not image]
+                labels = [" ".join(n.get_text(" ", strip=True).split())
+                          for n in header.select(".caption-content")]
+                labels = {label for label in labels if label}
+                try:
+                    src = urlsplit(image.get("src", ""))
+                except ValueError:
+                    src = None
+                if (src and src.scheme in ("http", "https") and src.hostname
+                        and len(labels) <= 1 and link and box in link.parents
+                        and all(img.find_parent("a") is link and "hidden" in img.get("class", [])
+                                for img in variants)
+                        and (not box.get_text(strip=True) or
+                             " ".join(box.get_text(" ", strip=True).split()) in labels)):
+                    lead = soup.new_tag("figure")
+                    lead.append(soup.new_tag("img", src=image["src"], alt=image.get("alt", "")))
+                    if labels:
+                        caption = soup.new_tag("figcaption")
+                        caption.string = next(iter(labels))
+                        lead.append(caption)
+                    # Restore this explicitly marked lead after extraction,
+                    # rather than let Readability score competing header divs.
+                    box.decompose()
+                    for duplicate in header.select(".caption-content"):
+                        if (" ".join(duplicate.get_text(" ", strip=True).split()) in labels
+                                and not duplicate.find(["img", "video", "audio", "iframe"])):
+                            duplicate.decompose()
+
+    for figure in article.select(".post-content figure.ars-wp-img-shortcode"):
+        if figure.find_parent("article") is not article:
+            continue
+        captions = figure.find_all("figcaption")
+        duplicates = figure.select(".pswp-caption-content")
+        if len(captions) == len(duplicates) == 1:
+            label = " ".join(captions[0].get_text(" ", strip=True).split())
+            duplicate = duplicates[0]
+            if (label and " ".join(duplicate.get_text(" ", strip=True).split()) == label
+                    and not duplicate.find(["img", "video", "audio", "svg", "canvas", "iframe"])):
+                duplicate.decompose()
+    normalize_inline_figures(article, ".post-content figure.ars-wp-img-shortcode")
+    return lead
+
+
+def join_article_sections(article, selector):
+    """Join explicitly marked article sections separated by layout wrappers."""
+    selected = article.select(selector)
+    block_ids = {id(b) for b in selected}
+    blocks = [b for b in selected if b.find_parent("article") is article
+              and not any(id(parent) in block_ids for parent in b.parents)]
+    if not blocks or not any(b.find("p") for b in blocks):
+        return article
+    from copy import copy
+    body = BeautifulSoup("", "html.parser").new_tag("article")
+    for block in blocks:
+        for child in block.contents:
+            body.append(copy(child))
+    return body
+
+
 def normalize_substack_figures(soup):
     """Normalize explicit Substack article photos and galleries, not avatars."""
     bodies = soup.select("article.newsletter-post div.body.markup")
@@ -1460,7 +1541,7 @@ def restore_photo_captions(cooked, captions):
 
 def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
                inline_figure_selector=None, bbc_figures=False, smithsonian_figures=False,
-               npr_figures=False, base_url=None, parser=None):
+               npr_figures=False, ars_figures=False, base_url=None, parser=None):
     parser = parser or parser_for(base_url)
     if parser not in ("readability", "trafilatura"):
         raise ValueError("Unknown article parser")
@@ -1527,6 +1608,11 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
             candidate = bodies[0]
     if candidate is not None:
         normalize_featured_image(candidate)
+        if ars_figures:
+            ars_lead = normalize_ars_figures(candidate)
+            if ars_lead is not None:
+                generic_lead = ars_lead
+            candidate = join_article_sections(candidate, "div.post-content")
         if bbc_figures:
             captions.update(normalize_bbc_figures(candidate))
             normalize_bbc_news_blocks(candidate, captions)

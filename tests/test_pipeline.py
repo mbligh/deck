@@ -927,6 +927,66 @@ class WiredTests(unittest.TestCase):
         self.assertEqual(str(soup), original)
 
 
+class ArsTechnicaTests(unittest.TestCase):
+    def test_split_article_sections_and_lightbox_photos(self):
+        from dashboard.server import sanitize
+        first = "The first part describes the observations and explains why the measurements are important. " * 4
+        second = "The middle part presents the research results and outlines the evidence for the new hypothesis. " * 4
+        last = "The final part discusses limitations, future experiments, and the researchers' conclusions. " * 4
+        raw = f"""<main><article><header><h1>Research story</h1>
+          <div class="ars-lightbox"><div class="ars-lightbox-item">
+            <a href="/large.jpg"><img class="hidden" src="/small.jpg">
+              <img class="intro-image" src="/hero.jpg" alt="Main illustration"></a>
+            <div class="pswp-caption-content"><div class="caption-content">Lead credit</div></div>
+          </div></div><div class="caption-content">Lead credit</div></header>
+          <div class="layout"><div class="post-content"><p>{first}</p>
+            <figure class="ars-wp-img-shortcode"><div class="ars-lightbox">
+              <a href="/full.png"><img src="/diagram.png" alt="Diagram"></a>
+              <div class="pswp-caption-content">Inline caption Credit: Example</div>
+            </div><figcaption>Inline caption Credit: Example</figcaption></figure>
+            <div class="ars-interlude-container"></div></div></div>
+          <div class="layout"><div class="post-content"><p>{second}</p></div></div>
+          <div class="layout"><div class="post-content"><p>{last}</p></div>
+            <div class="author-mini-bio"><img src="/avatar.png">Author biography</div></div>
+          </article><aside><img src="/recommended.png"></aside></main>"""
+        url = "https://arstechnica.com/science/example/"
+        self.assertIsInstance(p.downloader_for(url), p.ArsTechnicaDownloader)
+        self.assertIsInstance(p.downloader_for("https://www.arstechnica.com/story"), p.ArsTechnicaDownloader)
+        self.assertIs(type(p.downloader_for("https://arstechnica.com.example.org/story")), p.Downloader)
+        for parser in ("readability", "trafilatura"):
+            with self.subTest(parser=parser):
+                result = p.parse_html(raw, base_url=url, ars_figures=True, parser=parser)
+                for output in (result["cooked"], result["markdown"], sanitize(result["cooked"], url)):
+                    for name in ("hero.jpg", "diagram.png", "Lead credit", "Inline caption Credit: Example"):
+                        self.assertEqual(output.count(name), 1)
+                    for name in ("small.jpg", "avatar.png", "recommended.png", "Author biography"):
+                        self.assertNotIn(name, output)
+                    self.assertLess(output.index("hero.jpg"), output.index("The first part"))
+                    self.assertLess(output.index("The first part"), output.index("diagram.png"))
+                    self.assertLess(output.index("diagram.png"), output.index("The middle part"))
+                    self.assertLess(output.index("The middle part"), output.index("The final part"))
+
+    def test_decline_ambiguous_header_and_keep_unmarked_sections(self):
+        for extra in ('<img src="/other.jpg">', '<video></video>',
+                      '<img class="intro-image" src="/other.jpg">'):
+            soup = p.BeautifulSoup('<article><header><div class="ars-lightbox"><a href="/large.jpg">'
+                '<img class="intro-image" src="https://example.com/hero.jpg">' + extra +
+                '</a></div></header><p>Unmarked article body.</p></article>', "html.parser")
+            original = str(soup.article)
+            self.assertIsNone(p.normalize_ars_figures(soup.article))
+            self.assertEqual(str(soup.article), original)
+            self.assertIs(p.join_article_sections(soup.article, "div.post-content"), soup.article)
+
+    def test_join_marked_sections_does_not_duplicate_nested_markers(self):
+        soup = p.BeautifulSoup('<article><div class="post-content"><p>First</p>'
+            '<div class="post-content"><p>Nested</p></div></div>'
+            '<div class="post-content"><p>Last</p></div><p>Outside</p></article>', "html.parser")
+        original = str(soup.article)
+        joined = p.join_article_sections(soup.article, "div.post-content")
+        self.assertEqual(joined.get_text(" ", strip=True), "First Nested Last")
+        self.assertEqual(str(soup.article), original)
+
+
 class HeadingRecoveryTests(unittest.TestCase):
     def test_nested_semantic_headings_survive_in_order(self):
         intro = "An architectural survey explains the history of converted buildings. " * 5
