@@ -419,8 +419,14 @@ unread changes only typography; read articles remain visible in Unarchived.
 Archive status independently uses the same compact interval code and sequence
 numbers in a separate archive_state collection; an article is archived if any
 membership is archived, and explicit archiving/unarchiving sets all memberships.
-Existing read state is not implicitly archived; absent archive state means
-unarchived. No article content or bookmarks are removed by archiving.
+On 2026-12-14, the live Deck database's existing read-state snapshot was
+copied once into the previously empty archive_state collection (94 source
+state documents for mbligh, covering 3,894 successfully downloaded articles).
+The copy was verified and recorded as completed in schema.archive_from_read_v1
+(the schema document with _id "archive_from_read_v1"). Do not repeat it:
+new reads and subsequent unarchive actions must remain independent. For new
+profiles, absent archive state means unarchived. No article content, original
+read flags or bookmarks are removed by archiving.
 Unarchived is the default view. All includes archived and unarchived articles
 from subscribed feeds; Bookmarked includes saved articles regardless of read
 or archive state, even from unsubscribed feeds. Counts sum matching feed
