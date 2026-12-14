@@ -1009,7 +1009,7 @@ class BBCFigureTests(unittest.TestCase):
         prose = ("The reporter describes the festival and the people who visited the event, "
                  "explaining its history and why it matters to the community.")
         paragraphs = ''.join(f'<p>Paragraph {i}. {prose}</p>' for i in range(4))
-        related = (block("subheadline", "<h2>You may also be interested in:</h2>") +
+        related = (block("subheadline", "<h2>More about the festival from the BBC:</h2>") +
                    block("links", '<a href="/other">Other story</a>') +
                    photo("banner", False) +
                    block("text", '<div data-testid="rich-text"><p><i>Follow <a href="/social">us</a></i></p></div>'))

@@ -1360,7 +1360,9 @@ def normalize_bbc_news_blocks(article, captions):
     for heading in article.select('[data-block="subheadline"]'):
         label = heading.get_text(" ", strip=True).casefold().rstrip(":")
         siblings = list(heading.find_next_siblings())
-        if label not in RELATED_HEADINGS or not siblings or siblings[0].get("data-block") != "links":
+        related = (label in RELATED_HEADINGS or label.startswith(RELATED_PREFIXES)
+                   or (label.startswith("more about ") and label.endswith(" from the bbc")))
+        if not related or not siblings or siblings[0].get("data-block") != "links":
             continue
 
         def promotional(block):
