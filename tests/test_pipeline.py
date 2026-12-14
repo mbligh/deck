@@ -997,6 +997,66 @@ class ArsTechnicaTests(unittest.TestCase):
         self.assertEqual(str(soup.article), original)
 
 
+class StructuredTableDocumentTests(unittest.TestCase):
+    def test_disclosure_tables_preserve_every_cell_and_link_in_order(self):
+        from dashboard.server import sanitize
+        from bs4 import BeautifulSoup
+        groups = []
+        expected_links = []
+        for group, count in (("Alpha", 3), ("Beta", 80), ("Gamma", 2)):
+            rows = []
+            for i in range(count):
+                address = f"/{group}/{i}/"
+                rows.append(f'<tr><td><a href="{address}" onclick="bad()">{group}-{i}</a></td>'
+                            f'<td>Package {i}</td><td>2026-12-14</td></tr>')
+                expected_links.append("https://lwn.net" + address)
+            groups.append(f'<details><summary><span>Alerts for {group} ({count})</span></summary>'
+                          '<table><tr><th>ID</th><th>Package</th><th>Date</th></tr>'
+                          + ''.join(rows) + '</table></details>')
+        raw = ('<html><body><a href="/outside">Outside</a><main>' + ''.join(groups) +
+               '<hr><form><a href="/comments">Comments</a></form></main></body></html>')
+        url = "https://lwn.net/Articles/example/"
+        packed = p.unpack_raw_html({"raw_html": p.pack_raw_html(raw), "raw_html_encoding": p.RAW_ENCODING})
+        for engine in ("readability", "trafilatura"):
+            with self.subTest(engine=engine):
+                result = p.parse_html(packed, base_url=url, parser=engine)
+                for html in (result["cooked"], sanitize(result["cooked"], url)):
+                    soup = BeautifulSoup(html, "html.parser")
+                    self.assertEqual([a["href"] for a in soup.select("a[href]")], expected_links)
+                    self.assertEqual(len(soup.select("table")), 3)
+                    self.assertEqual(len(soup.select("tr")), 88)
+                    self.assertEqual([h.text for h in soup.select("h2")],
+                                     ["Alerts for Alpha (3)", "Alerts for Beta (80)", "Alerts for Gamma (2)"])
+                    self.assertNotIn("onclick", html)
+                self.assertEqual(result["markdown"].count("]("), 85)
+                self.assertNotIn("Outside", result["markdown"])
+                self.assertNotIn("Comments", result["markdown"])
+
+    def test_ambiguous_mixed_or_unsupported_documents_use_normal_extraction(self):
+        from bs4 import BeautifulSoup
+        group = '<details><summary>Group</summary><table><tr><th>ID</th></tr><tr><td>Data</td></tr></table></details>'
+        cases = [f'<main><p>Article prose</p>{group}</main>',
+                 f'<main>{group}</main><main>{group}</main>',
+                 f'<main>{group}<p>More prose</p></main>',
+                 '<main>' + group.replace('<td>', '<td colspan="2">') + '</main>',
+                 '<main>' + group.replace('Group', '<a href="/name">Group</a>') + '</main>',
+                 '<main>' + group.replace('Data', '<img src="/chart.png">') + '</main>']
+        for raw in cases:
+            with self.subTest(raw=raw):
+                self.assertIsNone(p.structured_table_document(BeautifulSoup(raw, "html.parser"), "https://example.org"))
+
+    def test_table_path_never_emits_unsafe_urls_or_attributes(self):
+        raw = ('<main><details><summary>Links</summary><table><tr><th>Link</th></tr>'
+               '<tr><td><a href="javascript:alert(1)" onclick="bad()">Unsafe</a></td></tr>'
+               '<tr><td><a href="/safe">Safe</a></td></tr></table></details></main>')
+        r = p.parse_html(raw, base_url="https://example.org/")
+        for field in ("cooked", "markdown"):
+            self.assertNotIn("javascript:", r[field])
+            self.assertNotIn("onclick", r[field])
+            self.assertIn("Unsafe", r[field])
+            self.assertIn("https://example.org/safe", r[field])
+
+
 class HeadingRecoveryTests(unittest.TestCase):
     def test_nested_semantic_headings_survive_in_order(self):
         intro = "An architectural survey explains the history of converted buildings. " * 5

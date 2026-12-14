@@ -1544,6 +1544,72 @@ def restore_photo_captions(cooked, captions):
     return str(soup)
 
 
+
+def structured_table_document(soup, base_url):
+    """Preserve an unambiguous main consisting entirely of titled data tables.
+
+    A prose-density extractor may select just one table row or discard whole
+    disclosure groups. For this narrow, explicitly structured document shape,
+    do not score the content: emit every group in source order. Mixed prose,
+    nested disclosures, and ambiguous landmarks use the ordinary parser.
+    """
+    mains = soup.find_all("main")
+    if len(mains) != 1:
+        return None
+    main = mains[0]
+    children = [node for node in main.children
+                if not isinstance(node, Comment)
+                and (isinstance(node, Tag) or str(node).strip())]
+    if children and isinstance(children[-1], Tag) and children[-1].name == "hr":
+        children.pop()  # Terminal separator preceding the removed comments form.
+    if not children or any(not isinstance(node, Tag) or node.name != "details" for node in children):
+        return None
+    output = BeautifulSoup("", "html.parser")
+    allowed = set("table caption thead tbody tfoot tr th td a span b strong i em u s code sub sup br".split())
+    for group in children:
+        parts = [node for node in group.children if not isinstance(node, Comment)
+                 and (isinstance(node, Tag) or str(node).strip())]
+        if (len(parts) != 2 or not all(isinstance(node, Tag) for node in parts)
+                or [node.name for node in parts] != ["summary", "table"]):
+            return None
+        summary, table = parts
+        if (not summary.get_text(strip=True) or not table.find("th") or not table.find("td")
+                or table.find("table")
+                or any(tag.name not in allowed for tag in table.find_all(True))
+                or any(tag.name not in {"span", "b", "strong", "i", "em"} for tag in summary.find_all(True))
+                or any(tag.get(attr, "1") != "1" for tag in table.find_all(["th", "td"])
+                       for attr in ("colspan", "rowspan"))):
+            return None
+        heading = output.new_tag("h2")
+        heading.string = " ".join(summary.get_text(" ", strip=True).split())
+        output.append(heading)
+        # Rebuild a small safe semantic subset, dropping layout and event
+        # attributes, but preserving text, cell boundaries and safe links.
+        def copy_node(node):
+            if isinstance(node, Comment):
+                return None
+            if isinstance(node, NavigableString):
+                return NavigableString(str(node))
+            clean = output.new_tag(node.name)
+            if node.name == "a":
+                href = absolute_reference(node.get("href", ""), base_url)
+                try:
+                    url = urlsplit(href)
+                    if (url.scheme in ("http", "https") and url.hostname
+                            and not url.username and not url.password
+                            and not any(ord(c) < 33 or c == "\\" for c in href)):
+                        clean["href"] = href
+                except ValueError:
+                    pass
+            for child in node.children:
+                copied = copy_node(child)
+                if copied is not None:
+                    clean.append(copied)
+            return clean
+        output.append(copy_node(table))
+    return str(output)
+
+
 def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
                inline_figure_selector=None, bbc_figures=False, smithsonian_figures=False,
                npr_figures=False, ars_figures=False, base_url=None, parser=None):
@@ -1556,6 +1622,9 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     # Remove common interactive and visually hidden elements before extraction.
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()
+    structured = structured_table_document(soup, base_url)
+    if structured is not None:
+        return cooked_fields(structured)
     normalize_lazy_images(soup)
     absolutize_references(soup, base_url)
     normalize_image_tables(soup)

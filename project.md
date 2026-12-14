@@ -220,6 +220,11 @@ and tables enabled; comments disabled. Exact-host `parser_overrides` and
 `default_parser` in metadata/sites.json configure the engine. A failed or empty
 Readability extraction falls back to Trafilatura; dependency/process failures
 are reported. Existing specialized structured/media parsers take precedence.
+A unique main landmark consisting exclusively of titled disclosure tables is
+rendered directly as headings and semantic tables (including every safe link
+and cell), before either heuristic parser. Mixed or ambiguous documents fall
+back to normal extraction. This preserves LWN security roundups without
+site-specific URL or title rules.
 Both engines use shared HTML postprocessing and Markdownify. Existing stored
 articles are unchanged until explicitly reparsed.
 
