@@ -44,8 +44,12 @@ class ReadState:
             {"$match": {"download.status": "succeeded"}},
             {"$project": {"sources": 1, "read_seq": 1, "time": 1, "inserted": 1}},
             {"$sort": {"time": 1, "inserted": 1, "_id": 1}}]))
-        if not allocate:
-            return rows, self.states()
+        if allocate:
+            self.allocate(rows)
+        return rows, self.states()
+
+    def allocate(self, rows):
+        """Assign missing sequences in just the supplied article metadata."""
         missing = {}
         for row in rows:
             seqs = row.setdefault("read_seq", {})
@@ -72,7 +76,7 @@ class ReadState:
                         {"_id": {"$in": [r["_id"] for r in batch]}}, {"read_seq": 1})}
                     for row in batch:
                         row["read_seq"] = actual.get(row["_id"], {})
-        return rows, self.states()
+        return rows
 
     def states(self):
         return {str(r["source"]): r for r in self.collection.find({"user": self.user})}
@@ -87,7 +91,10 @@ class ReadState:
     def set(self, name, seq, read):
         key = {"_id": {"user": self.user, "source": name}}
         old = self.collection.find_one(key) or {}
-        self.collection.update_one(key, {"$set": {"user": self.user, "source": name, **change(old, seq, read)}}, upsert=True)
+        previous = contains(old, seq)
+        if previous != read:
+            self.collection.update_one(key, {"$set": {"user": self.user, "source": name, **change(old, seq, read)}}, upsert=True)
+        return previous
 
     def mark_all(self, rows, names):
         maxima = {}

@@ -1,6 +1,7 @@
 import json
 import threading
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone, timedelta
 from http.server import ThreadingHTTPServer
 from urllib.request import urlopen, Request
@@ -93,7 +94,9 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(self.data.list([], 0)["articles"][0]["read"])
         original = self.db.articles.find_one({"_id": self.id})
         read_before = list(self.db.read_state.find())
-        counts = self.data.change_archive({"id": article, "archived": True})
+        change = self.data.change_archive({"id": article, "archived": True})
+        self.assertEqual(change["state_change"], {"id": article, "sources": [1, 2], "field": "archived", "previous": False, "value": True})
+        counts = self.data.sources()
         self.assertEqual(counts["total_unarchived"], 0)
         self.assertEqual(counts["total_all"], 2)
         self.assertEqual(counts["total_bookmarked"], 2)
@@ -137,6 +140,43 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(row["id"], str(late))
         self.assertTrue(row["read"])
         self.assertEqual(list(self.db.archive_state.find()), before)
+
+    def test_single_state_writes_use_cached_sequences_without_catalog_queries(self):
+        self.data.sources()  # already-needed metadata/count snapshot
+        article = str(self.id)
+        with patch.object(self.data.read_state, "snapshot", side_effect=AssertionError("full snapshot")), \
+                patch.object(self.data, "sources", side_effect=AssertionError("count scan")), \
+                patch.object(self.data.articles, "find_one", side_effect=AssertionError("article lookup")), \
+                patch.object(self.data.articles, "aggregate", side_effect=AssertionError("article scan")):
+            for method, field in ((self.data.change_read, "read"), (self.data.change_archive, "archived")):
+                for value, previous in ((True, False), (True, True), (False, True), (False, False)):
+                    change = method({"id": article, field: value, "read_seq": {"1": 99999}})
+                    self.assertEqual(change["state_change"],
+                                     {"id": article, "sources": [1, 2], "field": field,
+                                      "previous": previous, "value": value})
+        self.assertFalse(self.data.detail(article)["read"])
+        self.assertFalse(self.data.detail(article)["archived"])
+        self.assertTrue(all(r["read_through"] == 0 and r["read_ranges"] == []
+                            for r in self.db.read_state.find()))
+
+    def test_cache_miss_allocates_only_one_article_and_background_cache_refresh(self):
+        self.data.sources()
+        first = self.db.articles.insert_one({"sources": [1], "download": {"status": "succeeded"}}).inserted_id
+        second = self.db.articles.insert_one({"sources": [1], "download": {"status": "succeeded"}}).inserted_id
+        # Background polling may see a new article before any sequence allocation.
+        self.data.refresh([], "unarchived", 500)
+        self.assertNotIn("read_seq", self.db.articles.find_one({"_id": first}))
+        with patch.object(self.data.read_state, "snapshot", side_effect=AssertionError("full snapshot")), \
+                patch.object(self.data.articles, "aggregate", side_effect=AssertionError("article scan")):
+            change = self.data.change_archive({"id": str(first), "archived": True})
+            self.assertFalse(change["state_change"]["previous"])
+            self.data.change_read({"id": str(first), "read": True})
+        self.assertIn("read_seq", self.db.articles.find_one({"_id": first}))
+        self.assertNotIn("read_seq", self.db.articles.find_one({"_id": second}))
+        self.assertTrue(self.data.detail(str(first))["archived"])
+        self.assertTrue(self.data.detail(str(first))["read"])
+        with patch.object(self.data.read_state, "snapshot", side_effect=AssertionError("full snapshot")):
+            self.assertFalse(self.data.detail(str(second))["read"])
 
     def test_background_refresh_read_only_and_independent_of_interactive_lock(self):
         # Allocate only the preexisting article's sequence; the poll must not
@@ -376,7 +416,7 @@ class DashboardTest(unittest.TestCase):
                     self.assertEqual(json.load(response)["added"], 1)
                 req = Request(base + "/api/read", data=json.dumps({"id": str(self.id), "read": True}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
                 with urlopen(req) as response:
-                    self.assertEqual(json.load(response)["total"], 0)
+                    self.assertEqual(json.load(response)["state_change"]["value"], True)
                 with urlopen(base + "/api/articles?source=1") as response:
                     self.assertTrue(json.load(response)["articles"][0]["read"])
                 with urlopen(base + "/api/articles?source=1&view_read=0") as response:
@@ -392,7 +432,7 @@ class DashboardTest(unittest.TestCase):
                     self.assertEqual(len(json.load(response)["articles"]), 1)
                 req = Request(base + "/api/archive", data=json.dumps({"id": str(self.id), "archived": True}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
                 with urlopen(req) as response:
-                    self.assertEqual(json.load(response)["total_unarchived"], 0)
+                    self.assertEqual(json.load(response)["state_change"]["field"], "archived")
                 with urlopen(base + "/api/articles?view=unarchived") as response:
                     self.assertEqual(json.load(response)["articles"], [])
                 with urlopen(base + "/api/articles?view=bookmarked") as response:

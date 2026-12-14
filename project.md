@@ -400,8 +400,8 @@ Main API routes:
 | POST /api/source-action | Rename, move or delete source/folder by numeric ID |
 | GET/POST /api/opml | Export/import OPML |
 | POST /api/bookmark | Set per-user bookmark state with article id and bookmarked boolean; returns updated counts |
-| POST /api/read | Mark article read/unread or mark selected sources/all read |
-| POST /api/archive | Set per-user archive state with article id and archived boolean; returns updated counts |
+| POST /api/read | Mark article read/unread (returns state_change delta) or mark selected sources/all read (returns full counts) |
+| POST /api/archive | Set per-user archive state with article id and archived boolean; returns state_change delta |
 
 ### Read and archive tracking
 
@@ -437,7 +437,14 @@ expiration.
 
 The dashboard computes read/archive-state snapshots from projected article metadata and
 per-source state in memory, not a join or individual per-article DB lookup.
-This is appropriate for the current small database, but whole-catalog scans
+Single-article read/archive writes reuse server-cached sequence metadata from
+list/poll snapshots or the article detail; on a cache miss, query only that
+article, allocating only its missing sequences. Never trust client-supplied
+sequence numbers. Return the confirmed previous/new flag and source IDs;
+the browser updates cached sidebar counts (including shared and historical
+memberships) synchronously after success. Periodic refresh reconciles full
+counts and sequence metadata. Bulk mark-read and bookmark changes still
+return complete counts. This is appropriate for the current small database, but whole-catalog scans
 may become a scaling concern. One dashboard process serializes read/archive-state
 writes; multi-process/multi-user concurrency and authentication are not yet
 designed as production features.

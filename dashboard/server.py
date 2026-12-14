@@ -110,6 +110,7 @@ class DashboardData:
         self.jobs = {}
         self.job_lock = threading.Lock()
         self.read_lock = threading.RLock()
+        self.sequence_cache = {}
         self.read_state = ReadState(db, user)
         self.archive_state = ReadState(db, user, collection="archive_state")
         self.user = user
@@ -134,22 +135,50 @@ class DashboardData:
                 self.db.bookmarks.delete_one(key)
             return self.sources()
 
+    @staticmethod
+    def sequence_metadata(row):
+        return {"_id": row["_id"], "sources": list(row.get("sources", [])),
+                "read_seq": dict(row.get("read_seq", {}))}
+
     def state_snapshot(self, *, allocate=True):
-        return (*self.read_state.snapshot(allocate=allocate), self.bookmarked_ids(),
-                self.archive_state.states())
+        rows, states = self.read_state.snapshot(allocate=allocate)
+        # Build a fresh metadata-only cache from an already-needed list or poll
+        # snapshot. Incomplete sequences are allocated only on foreground use.
+        self.sequence_cache = {row["_id"]: self.sequence_metadata(row) for row in rows}
+        return rows, states, self.bookmarked_ids(), self.archive_state.states()
+
+    def article_sequences(self, identifier, *, row=None):
+        """Use server-owned stable sequences; never trust client-supplied IDs."""
+        if row is None:
+            row = self.sequence_cache.get(identifier)
+            if row is None or not {str(n) for n in row["sources"]}.issubset(row["read_seq"]):
+                row = self.articles.find_one({"_id": identifier, **VISIBLE_ARTICLES},
+                                             {"sources": 1, "read_seq": 1})
+        if row is None:
+            raise ValueError("Article not found")
+        metadata = self.sequence_metadata(row)
+        if not {str(n) for n in metadata["sources"]}.issubset(metadata["read_seq"]):
+            self.read_state.allocate([metadata])
+        self.sequence_cache[identifier] = metadata
+        return metadata
+
+    def change_article_state(self, body, field, state):
+        identifier, value = body.get("id"), body.get(field)
+        if not isinstance(identifier, str) or not ObjectId.is_valid(identifier) or type(value) is not bool:
+            raise ValueError(f"Invalid {field} state")
+        with self.read_lock:
+            row = self.article_sequences(ObjectId(identifier))
+            # All memberships must be updated even if one was already set.
+            previous = False
+            for name, seq in row["read_seq"].items():
+                previous |= state.set(int(name), seq, value)
+            # The browser already has sidebar counts. Return an authoritative
+            # transition for this article instead of rescanning the catalog.
+            return {"state_change": {"id": identifier, "sources": row["sources"],
+                                     "field": field, "previous": previous, "value": value}}
 
     def change_archive(self, body):
-        identifier, archived = body.get("id"), body.get("archived")
-        if not isinstance(identifier, str) or not ObjectId.is_valid(identifier) or type(archived) is not bool:
-            raise ValueError("Invalid archive state")
-        with self.read_lock:
-            rows, _ = self.read_state.snapshot()
-            row = next((r for r in rows if r["_id"] == ObjectId(identifier)), None)
-            if row is None:
-                raise ValueError("Article not found")
-            for name, seq in row.get("read_seq", {}).items():
-                self.archive_state.set(int(name), seq, archived)
-            return self.sources()
+        return self.change_article_state(body, "archived", self.archive_state)
 
     def sources(self, *, snapshot=None, configured=None):
         configured = deck.configured_sources(self.db) if configured is None else configured
@@ -359,34 +388,25 @@ class DashboardData:
             return dict(self.jobs.get(identifier, {"status": "unknown"}))
 
     def change_read(self, body):
+        if body.get("action") != "all":
+            return self.change_article_state(body, "read", self.read_state)
         with self.read_lock:
             rows, states = self.read_state.snapshot()
-            if body.get("action") == "all":
-                names = body.get("sources", [])
-                if not isinstance(names, list) or not all(type(n) is int and n > 0 for n in names):
-                    raise ValueError("Invalid sources")
-                active = {r["_id"] for r in self.db.subscriptions.find({}, {"_id": 1})}
-                selected = active.intersection(names) if names else active
-                if selected:
-                    self.read_state.mark_all(rows, selected)
-                # Global bookmark view includes unsubscribed bookmarks, but
-                # never mark unrelated unsubscribed articles as read.
-                if not names and body.get("view") == "bookmarked":
-                    bookmarks = self.bookmarked_ids()
-                    for row in rows:
-                        if row["_id"] in bookmarks and not active.intersection(row.get("sources", [])):
-                            for name, seq in row.get("read_seq", {}).items():
-                                self.read_state.set(int(name), seq, True)
-            else:
-                identifier = body.get("id")
-                read = body.get("read")
-                if not isinstance(identifier, str) or not ObjectId.is_valid(identifier) or not isinstance(read, bool):
-                    raise ValueError("Invalid read state")
-                row = next((r for r in rows if r["_id"] == ObjectId(identifier)), None)
-                if row is None:
-                    raise ValueError("Article not found")
-                for name, seq in row.get("read_seq", {}).items():
-                    self.read_state.set(int(name), seq, read)
+            names = body.get("sources", [])
+            if not isinstance(names, list) or not all(type(n) is int and n > 0 for n in names):
+                raise ValueError("Invalid sources")
+            active = {r["_id"] for r in self.db.subscriptions.find({}, {"_id": 1})}
+            selected = active.intersection(names) if names else active
+            if selected:
+                self.read_state.mark_all(rows, selected)
+            # Global bookmark view includes unsubscribed bookmarks, but
+            # never mark unrelated unsubscribed articles as read.
+            if not names and body.get("view") == "bookmarked":
+                bookmarks = self.bookmarked_ids()
+                for row in rows:
+                    if row["_id"] in bookmarks and not active.intersection(row.get("sources", [])):
+                        for name, seq in row.get("read_seq", {}).items():
+                            self.read_state.set(int(name), seq, True)
             return self.sources()
 
     def list(self, sources, offset, view_read=None, *, view=None, snapshot=None, limit=None, active=None):
@@ -449,13 +469,9 @@ class DashboardData:
             return None
         result = article_meta(row)
         with self.read_lock:
-            if not {str(n) for n in row.get("sources", [])}.issubset(row.get("read_seq", {})):
-                snapshot, states = self.read_state.snapshot()
-                row["read_seq"] = next((r.get("read_seq", {}) for r in snapshot if r["_id"] == row["_id"]), {})
-            else:
-                states = self.read_state.states()
-            result["read"] = self.read_state.is_read(row, states)
-            result["archived"] = self.archive_state.is_set(row, self.archive_state.states())
+            metadata = self.article_sequences(row["_id"], row=row)
+            result["read"] = self.read_state.is_read(metadata, self.read_state.states())
+            result["archived"] = self.archive_state.is_set(metadata, self.archive_state.states())
             result["bookmarked"] = self.db.bookmarks.find_one({"_id": {"user": self.user, "article": row["_id"]}}, {"_id": 1}) is not None
         base = safe_url(row.get("download", {}).get("final_url")) or result["url"]
         parsed = row.get("parse", {})

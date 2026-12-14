@@ -403,3 +403,35 @@ test("View is a top-level menu immediately before the hamburger, defaulting to U
     assert.equal(options[0]["aria-pressed"],"true");
     assert.equal(options[1]["aria-pressed"],"false");
 });
+
+
+test("confirmed state deltas update cached sidebar counts and shared memberships without a recount", () => {
+    const {context,count} = setup();
+    context.initialCounts = {
+        total:3,total_unarchived:3,total_all:3,total_bookmarked:0,
+        groups:[{sources:[
+            {id:1,count:2,unarchived_count:2,all_count:2,bookmark_count:0},
+            {id:2,count:1,unarchived_count:1,all_count:1,bookmark_count:0}
+        ]}],
+        archived:{count:1,unarchived_count:1},overlap:{count:1,unarchived_count:1}
+    };
+    vm.runInContext("applyCounts(initialCounts)",context);
+    vm.runInContext('applyStateChange({sources:[1,2,9],field:"read",previous:false,value:true})',context);
+    assert.equal(count.textContent,2);
+    assert.equal(context.initialCounts.total,1);
+    assert.equal(context.initialCounts.total_unarchived,3);
+    assert.equal(context.initialCounts.overlap.count,0);
+    vm.runInContext('applyStateChange({sources:[1,2,9],field:"archived",previous:false,value:true})',context);
+    assert.equal(count.textContent,1);
+    assert.equal(context.initialCounts.total_unarchived,1);
+    assert.equal(context.initialCounts.overlap.unarchived_count,0);
+    vm.runInContext('applyStateChange({sources:[1,2,9],field:"archived",previous:true,value:true})',context);
+    assert.equal(context.initialCounts.total_unarchived,1);
+    vm.runInContext('applyStateChange({sources:[9],field:"archived",previous:false,value:true})',context);
+    assert.equal(context.initialCounts.archived.unarchived_count,0);
+    assert.equal(context.initialCounts.total_unarchived,1);
+    vm.runInContext('applyStateChange({sources:[1,2,9],field:"archived",previous:true,value:false})',context);
+    assert.equal(context.initialCounts.total_unarchived,3);
+    assert.equal(context.initialCounts.total_all,3);
+    assert.equal(context.initialCounts.overlap.unarchived_count,1);
+});

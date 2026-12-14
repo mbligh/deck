@@ -87,6 +87,26 @@ function applyCounts(data) {
     for (const folder of sources.querySelectorAll("details.feed-folder"))
         if (Array.from(folder.querySelectorAll(".source[data-feed]")).some(b => !b.hidden)) folder.hidden = false;
 }
+function applyStateChange(change) {
+    // Counts are already cached by the foreground list/background poll.
+    // Only reconcile a successful, actual transition; shared articles
+    // contribute once per subscribed feed, and once to historical-only counts.
+    if (!lastCounts || change.previous === change.value) return;
+    const key = change.field === "archived" ? "unarchived_count" : "count";
+    const totalKey = change.field === "archived" ? "total_unarchived" : "total";
+    const delta = change.value ? -1 : 1;
+    const feeds = lastCounts.groups.flatMap(group => group.sources);
+    const active = new Set(change.sources);
+    const matching = feeds.filter(feed => active.has(feed.id));
+    const adjust = (row, amount) => {
+        if (row) row[key] = Math.max(0, (row[key] || 0) + amount);
+    };
+    matching.forEach(feed => adjust(feed, delta));
+    if (matching.length) adjust(lastCounts.overlap, delta * (matching.length - 1));
+    else adjust(lastCounts.archived, delta);
+    lastCounts[totalKey] = feeds.reduce((sum, feed) => sum + (feed[key] || 0), 0);
+    applyCounts(lastCounts);
+}
 function writeState(path, body) {
     refreshGeneration++;
     pendingWrites++;
@@ -94,7 +114,8 @@ function writeState(path, body) {
         const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'HTTP ' + response.status);
-        applyCounts(data);
+        if (data.state_change) applyStateChange(data.state_change);
+        else applyCounts(data);
     }).finally(() => { pendingWrites--; });
     readWrites = job.catch(err => window.alert(err.message));
     return job;
