@@ -1295,7 +1295,12 @@ def normalize_bbc_figures(article):
     captions = {}
     soup = BeautifulSoup("", "html.parser")
     for figure in article.find_all("figure"):
-        cards = figure.select('[data-testid="hero-image"], [data-testid="image"]')
+        # BBC Culture puts the marker inside the figure; BBC News puts it
+        # on the immediate outer wrapper. Treat both as the same photo card.
+        selector = '[data-testid="hero-image"], [data-testid="image"]'
+        cards = figure.select(selector)
+        if figure.parent.get("data-testid") in ("hero-image", "image"):
+            cards.append(figure.parent)
         if len(cards) != 1 or figure.find(["video", "audio", "svg", "canvas", "iframe"]):
             continue
         card = cards[0]
@@ -1313,7 +1318,7 @@ def normalize_bbc_figures(article):
         if parts.scheme not in ("http", "https") or not parts.hostname:
             continue
         labels = figure.find_all("figcaption")
-        credits = card.select('[class*="Image-styles__CreditStyled"]')
+        credits = figure.select('[class*="Image-styles__CreditStyled"], [class*="-StyledFigureCopyright"]')
         if len(labels) > 1 or len(credits) > 1:
             continue
         # Do not discard any unidentified text, links, or interactive content.
@@ -1343,6 +1348,59 @@ def normalize_bbc_figures(article):
         if caption:
             captions[src] = caption
     return captions
+
+
+
+def normalize_bbc_news_blocks(article, captions):
+    """Expose typed News body blocks as siblings, rather than competing divs.
+
+    Readability scores the large rich-text block and omits its image-only
+    siblings when both are nested in independent layout containers.
+    """
+    for heading in article.select('[data-block="subheadline"]'):
+        label = heading.get_text(" ", strip=True).casefold().rstrip(":")
+        siblings = list(heading.find_next_siblings())
+        if label not in RELATED_HEADINGS or not siblings or siblings[0].get("data-block") != "links":
+            continue
+
+        def promotional(block):
+            kind = block.get("data-block")
+            if kind in ("links", "topicList", "promoList"):
+                return True
+            if kind == "image":
+                images = block.find_all("img")
+                return (len(images) == 1 and images[0].get("src") not in captions
+                        and not block.get_text(strip=True))
+            if kind == "text":
+                # The BBC's trailing social/signup copy is fully italicized
+                # and linked. Do not trim a later ordinary prose section.
+                return bool(block.find("a")) and all(
+                    not str(t).strip() or t.find_parent(["i", "em"])
+                    for t in block.find_all(string=True))
+            return False
+
+        if all(promotional(block) for block in siblings):
+            heading.decompose()
+            for block in siblings:
+                block.decompose()
+
+    for block in article.select('[data-block="image"], [data-block="text"]'):
+        if block.find_parent("article") is not article:
+            continue
+        if block.get("data-block") == "image":
+            # Only already-normalized single-photo blocks, never mixed media.
+            if (len(block.find_all("img")) != 1 or block.get_text(strip=True)
+                    or block.find(["figure", "video", "audio", "iframe", "svg", "canvas"])):
+                continue
+        for wrapper in reversed([block] + block.find_all("div")):
+            if wrapper.name != "div":
+                continue
+            children = wrapper.find_all(recursive=False)
+            if (children and all(child.name in ("div", "p", "figure", "h2", "h3", "h4",
+                                                "h5", "h6", "ul", "ol", "blockquote", "table") for child in children)
+                    and not any(isinstance(t, NavigableString) and t.strip()
+                                for t in wrapper.contents)):
+                wrapper.unwrap()
 
 
 def normalize_substack_figures(soup):
@@ -1469,6 +1527,7 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
         normalize_featured_image(candidate)
         if bbc_figures:
             captions.update(normalize_bbc_figures(candidate))
+            normalize_bbc_news_blocks(candidate, captions)
         if inline_figure_selector:
             normalize_inline_figures(candidate, inline_figure_selector)
         normalize_wrapped_images(candidate)

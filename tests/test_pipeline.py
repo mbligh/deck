@@ -991,6 +991,58 @@ class BBCFigureTests(unittest.TestCase):
                 self.assertLess(output.index(f"Section {i}"), output.index(f"photo{i}.jpg"))
         self.assertEqual(result["markdown"].count("!["), 6)
 
+    def test_bbc_news_photo_blocks_with_trailing_gallery(self):
+        from dashboard.server import sanitize
+
+        def block(kind, content):
+            return f'<div data-block="{kind}"><div class="spacer">{content}</div></div>'
+
+        def photo(name, caption=True):
+            label = ('<span class="ssrcss-example-StyledFigureCopyright">'
+                     '<span class="visually-hidden">Image source,</span>Agency</span>'
+                     f'<figcaption><span class="visually-hidden">Image caption,</span>{name} caption</figcaption>'
+                     if caption else "")
+            return block("image", '<div data-testid="image"><figure><div><span>'
+                         f'<picture><source srcset="/{name}.webp"><img src="/{name}.jpg" alt="{name}">'
+                         f'</picture></span></div>{label}</figure></div>')
+
+        prose = ("The reporter describes the festival and the people who visited the event, "
+                 "explaining its history and why it matters to the community.")
+        paragraphs = ''.join(f'<p>Paragraph {i}. {prose}</p>' for i in range(4))
+        related = (block("subheadline", "<h2>You may also be interested in:</h2>") +
+                   block("links", '<a href="/other">Other story</a>') +
+                   photo("banner", False) +
+                   block("text", '<div data-testid="rich-text"><p><i>Follow <a href="/social">us</a></i></p></div>'))
+        raw = ('<main><article><div>' + block("headline", "<h1>Festival</h1>") + photo("hero") +
+               block("text", '<div data-testid="rich-text"><div>' + paragraphs + '</div></div>') +
+               photo("gallery-one") + photo("gallery-two") + related +
+               '</div></article><aside>' + photo("outside") + '</aside></main>')
+        url = "https://www.bbc.co.uk/news/articles/example"
+        for parser in ("readability", "trafilatura"):
+            with self.subTest(parser=parser):
+                result = p.parse_html(raw, bbc_figures=True, base_url=url, parser=parser)
+                for output in (result["cooked"], result["markdown"], sanitize(result["cooked"], url)):
+                    for name in ("hero", "gallery-one", "gallery-two"):
+                        self.assertEqual(output.count(f"/{name}.jpg"), 1)
+                        self.assertIn(name + " caption Agency", output)
+                    self.assertLess(output.index("hero.jpg"), output.index("Paragraph 0"))
+                    self.assertLess(output.index("Paragraph 3"), output.index("gallery-one.jpg"))
+                    self.assertLess(output.index("gallery-one.jpg"), output.index("gallery-two.jpg"))
+                    self.assertNotIn("banner.jpg", output)
+                    self.assertNotIn("outside.jpg", output)
+                    self.assertNotIn("Other story", output)
+                self.assertEqual(result["markdown"].count("!["), 3)
+
+    def test_bbc_news_related_section_does_not_remove_subsequent_prose(self):
+        soup = p.BeautifulSoup(
+            '<article><div><div data-block="subheadline"><h2>You may also be interested in:</h2></div>'
+            '<div data-block="links"><a href="/other">Other story</a></div>'
+            '<div data-block="text"><p>Subsequent substantive prose.</p></div></div></article>',
+            "html.parser")
+        p.normalize_bbc_news_blocks(soup.article, {})
+        self.assertIn("Subsequent substantive prose.", soup.get_text())
+        self.assertIn("Other story", soup.get_text())
+
     def test_bbc_normalization_rejects_ambiguous_or_mixed_figures(self):
         for extra in ('<img src="https://example.org/another.jpg">',
                       '<video></video>', '<p>Unidentified prose</p>',

@@ -280,7 +280,7 @@ articles are unchanged until explicitly reparsed.
 
 | Site | Special handling |
 | --- | --- |
-| BBC | Exclude iPlayer, Sounds, audio, programmes and /news/videos/ pages; normalize BBC tracking params; normalize primary-article single-photo figure cards, discard explicit no-script placeholders, and restore captions/credits beside retained photos after extraction |
+| BBC | Exclude iPlayer, Sounds, audio, programmes and /news/videos/ pages; normalize BBC tracking params; normalize primary-article single-photo figure cards (Culture inner marks and News outer wrappers), discard explicit no-script placeholders, flatten typed News text/image layout blocks so Readability retains sequential photo galleries, remove clearly identified terminal recommendation/promotion groups, and restore captions/credits beside retained photos after extraction |
 | Bloomberg | Business news RSS feed; reject /news/audio/ and /news/videos/; standard curl fetch |
 | FT / Economist | HTTPS URLs on subdomains of ft.com and economist.com use standard curl with its default user agent |
 | F1Technical | Bare and www hostnames use the same standard curl transport and default user agent |
