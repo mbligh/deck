@@ -15,6 +15,8 @@ import tempfile
 import sys
 import warnings
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+import os
 import browser_fetch
 import structured_content
 from article_parsers import parser_for, extract_readability, ReadabilityError
@@ -2231,8 +2233,21 @@ def parse_pending(db, query=None):
         parse_article(db, article)
 
 
-def reparse(db, sources=None, *, dry_run=False, limit=None):
+def reparse_worker_count():
+    """Use all logical CPUs available to this process (including affinity)."""
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            return len(os.sched_getaffinity(0)) or 1
+        except OSError:
+            pass
+    return (getattr(os, "process_cpu_count", os.cpu_count)() or 1)
+
+
+def reparse(db, sources=None, *, dry_run=False, limit=None, workers=None):
     """Reprocess stored HTML, including previously completed or failed parses."""
+    workers = reparse_worker_count() if workers is None else workers
+    if workers < 1:
+        raise ValueError("Reparse workers must be positive")
     query = {"download.status": "succeeded", "raw_html": {"$type": "binData"}}
     if sources:
         query["sources"] = {"$in": sources}
@@ -2243,15 +2258,46 @@ def reparse(db, sources=None, *, dry_run=False, limit=None):
         stages.append({"$limit": limit})
     counts = {"succeeded": 0, "failed": 0, "skipped": 0, "changed": 0, "preview": 0}
     # Materialize only small metadata to avoid holding a cursor open during parsing.
-    for candidate in list(db.articles.aggregate(stages)):
-        if dry_run:
-            status = "preview"
-        else:
-            article = db.articles.find_one({"_id": candidate["_id"], **query},
-                {"url": 1, "summary": 1, "raw_html": 1, "raw_html_encoding": 1, "download": 1, "parse": 1})
-            status = parse_article(db, article) if article is not None else "changed"
+    candidates = list(db.articles.aggregate(stages))
+
+    def process(candidate):
+        article = db.articles.find_one({"_id": candidate["_id"], **query},
+            {"url": 1, "summary": 1, "raw_html": 1, "raw_html_encoding": 1, "download": 1, "parse": 1})
+        return parse_article(db, article) if article is not None else "changed"
+
+    def report(candidate, status):
         counts[status] += 1
         print(f"REPARSE {status.upper()} {candidate['url']}", flush=True)
+
+    if dry_run or workers == 1 or len(candidates) <= 1:
+        for candidate in candidates:
+            report(candidate, "preview" if dry_run else process(candidate))
+    else:
+        # PyMongo clients are thread-safe. Each worker fetches only its own raw
+        # document; Readability runs in a separate Node process per article.
+        # At most workers tasks are outstanding, so cancellation does not drain
+        # the entire backlog and memory isn't proportional to article body count.
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="reparse") as pool:
+            remaining = iter(candidates)
+            pending = {}
+
+            def submit_next():
+                candidate = next(remaining, None)
+                if candidate is not None:
+                    pending[pool.submit(process, candidate)] = candidate
+
+            try:
+                for _ in range(min(workers, len(candidates))):
+                    submit_next()
+                while pending:
+                    completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in completed:
+                        report(pending.pop(future), future.result())
+                    for _ in completed:
+                        submit_next()
+            finally:
+                for future in pending:
+                    future.cancel()
     return counts
 
 

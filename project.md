@@ -464,6 +464,7 @@ log the MongoDB code without dumping credentials or raw documents.
 ./reparse --all
 ./reparse --all --dry-run
 ./reparse --all --limit 100
+./reparse --all --workers 4
 ./reparse --all --compact-only
 ```
 
@@ -475,8 +476,14 @@ HTML without fetching the article again; reparse the affected BBC sources. Compa
 skips v2 records, reports bytes_saved and is resumable. It preserves ordinary
 metadata/cooked/markdown/read state; legacy YouTube is a deliberate exception
 converted to description/thumbnail. Preview and limit can be used to batch
-any maintenance. Metadata-only sorting precedes fetching raw documents one
-at a time. A nonzero exit means failed or concurrently changed records.
+any maintenance. Reparse defaults to a bounded thread pool with one worker per
+available logical CPU (respecting CPU affinity); each worker fetches and parses
+its own raw document. Readability subprocesses run simultaneously. Use
+`--workers N` to limit parallelism or `--workers 1` for sequential processing.
+Metadata-only sorting and limits select the same records before workers start;
+results are reported in completion order. Existing atomic download/parse guards,
+read state and bookmarks are unaffected. Dry-run and raw compaction remain
+sequential. A nonzero exit means failed or concurrently changed records.
 Deploy current code to all workers before compaction.
 
 Atlas previously reached a 512 MB quota and blocked writes. Removing large

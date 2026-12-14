@@ -15,12 +15,17 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="List matching articles without writing")
     parser.add_argument("--compact-only", action="store_true", help="Compress legacy HTML without reparsing")
     parser.add_argument("--limit", type=int, help="Maximum number of articles to process")
+    parser.add_argument("--workers", type=int, help="Parallel reparse workers (default: available logical CPUs)")
     args = parser.parse_args(argv)
     sources = list(dict.fromkeys(args.sources + args.source))
     if args.all == bool(sources):
         parser.error("Specify sources or --all, not both")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be positive")
+    if args.compact_only and args.workers is not None:
+        parser.error("--workers applies to reparsing, not --compact-only")
     try:
         db = deck.get_database()
         db.command("ping")
@@ -28,7 +33,12 @@ def main(argv=None):
         if set(sources) - configured.keys():
             parser.error("Unknown source")
         operation = pipeline.compact_raw_html if args.compact_only else pipeline.reparse
-        counts = operation(db, [configured[n] for n in sources], dry_run=args.dry_run, limit=args.limit)
+        kwargs = {"dry_run": args.dry_run, "limit": args.limit}
+        if not args.compact_only:
+            kwargs["workers"] = args.workers or pipeline.reparse_worker_count()
+            if not args.dry_run:
+                print(f"Reparse workers: {kwargs['workers']}", flush=True)
+        counts = operation(db, [configured[n] for n in sources], **kwargs)
         print(("Compact: " if args.compact_only else "Reparse: ") + ", ".join(f"{k}={v}" for k, v in counts.items()))
         return int(bool(counts["failed"] or counts["changed"]))
     except Exception as exc:

@@ -1,4 +1,8 @@
 import unittest
+import threading
+from datetime import datetime, timedelta, timezone
+from contextlib import redirect_stdout
+import io
 from unittest.mock import patch
 import mongomock
 import pipeline
@@ -67,6 +71,95 @@ class ReparseTests(unittest.TestCase):
         self.assertEqual(stages[1], {"$project": {"url": 1, "inserted": 1}})
         self.assertEqual(stages[2], {"$sort": {"inserted": 1, "_id": 1}})
         self.assertEqual(stages[3], {"$limit": 1})
+
+    def test_cpu_default_parallelism_scope_limit_and_atomic_updates(self):
+        stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        self.db.articles.delete_many({})
+        ids = []
+        for i in range(6):
+            ids.append(self.db.articles.insert_one({
+                "url": f"https://example.com/{i}", "sources": ["BBC" if i == 5 else "Slashdot"],
+                "inserted": stamp + timedelta(seconds=i), "raw_html": self.raw,
+                "download": {"status": "succeeded", "attempts": 1},
+                "parse": {"status": "pending"}, "read_seq": {"Slashdot": i},
+            }).inserted_id)
+        before = {row["_id"]: row for row in self.db.articles.find()}
+        barrier = threading.Barrier(3, timeout=10)
+        threads = set()
+        calls = []
+        lock = threading.Lock()
+        original_parse = pipeline.parse_article
+
+        def parse(db, article):
+            with lock:
+                threads.add(threading.get_ident())
+                calls.append(article["_id"])
+            # Three workers must reach the barrier simultaneously. A sequential
+            # implementation, or one that ignores the CPU default, fails.
+            if article["_id"] in ids[:3]:
+                barrier.wait()
+            if article["_id"] == ids[1]:
+                db.articles.update_one({"_id": article["_id"]},
+                                       {"$set": {"parse.status": "failed"}})
+            return original_parse(db, article)
+
+        with patch.object(pipeline, "reparse_worker_count", return_value=3), \
+                patch.object(pipeline, "parse_article", side_effect=parse), \
+                patch.object(pipeline, "parser_for", return_value="trafilatura"), \
+                patch.object(pipeline.trafilatura, "extract", return_value="<p>New article</p>"):
+            counts = pipeline.reparse(self.db, ["Slashdot"], limit=4)
+        self.assertEqual(len(threads), 3)
+        self.assertCountEqual(calls, ids[:4])
+        self.assertEqual(counts, {"succeeded": 3, "changed": 1, "failed": 0,
+                                  "skipped": 0, "preview": 0})
+        for row in self.db.articles.find():
+            for key in ("raw_html", "download", "read_seq"):
+                self.assertEqual(row[key], before[row["_id"]][key])
+            if row["_id"] in (ids[0], ids[2], ids[3]):
+                self.assertEqual(row["markdown"], "New article")
+            elif row["_id"] == ids[1]:
+                self.assertEqual(row["parse"]["status"], "failed")
+                self.assertNotIn("cooked", row)
+            else:
+                self.assertEqual(row, before[row["_id"]])
+
+    def test_preview_and_single_worker_do_not_create_pool(self):
+        other = self.db.articles.find_one()
+        other.pop("_id")
+        other["url"] = "https://example.com/another"
+        self.db.articles.insert_one(other)
+        with patch.object(pipeline, "ThreadPoolExecutor") as pool, \
+                patch.object(pipeline, "parse_article", return_value="failed") as parse:
+            counts = pipeline.reparse(self.db, dry_run=True, workers=4)
+            self.assertEqual(counts["preview"], 2)
+            parse.assert_not_called()
+            counts = pipeline.reparse(self.db, workers=1)
+            self.assertEqual(counts["failed"], 2)
+            self.assertEqual(parse.call_count, 2)
+            pool.assert_not_called()
+
+    def test_parallel_reports_all_statuses(self):
+        for i in range(3):
+            row = self.db.articles.find_one()
+            row.pop("_id")
+            row["url"] = f"https://example.com/{i}"
+            self.db.articles.insert_one(row)
+        statuses = {"article": "succeeded", "0": "failed", "1": "skipped", "2": "changed"}
+        log = io.StringIO()
+        with patch.object(pipeline, "parse_article",
+                          side_effect=lambda db, article: statuses[article["url"].rsplit("/", 1)[1]]), \
+                redirect_stdout(log):
+            counts = pipeline.reparse(self.db, workers=2)
+        self.assertEqual(counts, {"succeeded": 1, "failed": 1, "skipped": 1,
+                                  "changed": 1, "preview": 0})
+        for url_end, status in statuses.items():
+            self.assertIn(f"REPARSE {status.upper()} https://example.com/{url_end}", log.getvalue())
+
+    def test_worker_count_and_validation(self):
+        with patch.object(pipeline.os, "sched_getaffinity", return_value={0, 2, 3}, create=True):
+            self.assertEqual(pipeline.reparse_worker_count(), 3)
+        with self.assertRaises(ValueError):
+            pipeline.reparse(self.db, workers=0)
 
     def test_video_skipped_without_extraction(self):
         self.db.articles.update_one({}, {"$set": {
@@ -171,3 +264,41 @@ class ReparseTests(unittest.TestCase):
         self.assertEqual(counts["bytes_saved"], 0)
         self.assertEqual(self.db.articles.find_one()["raw_html"], packed)
 
+
+
+class ReparseCommandTests(unittest.TestCase):
+    def test_default_and_explicit_worker_count_and_compact_only(self):
+        import runpy
+        from pathlib import Path
+        from unittest.mock import Mock
+        import deck
+
+        main = runpy.run_path(str(Path(__file__).resolve().parents[1] / "reparse"))["main"]
+        db = Mock()
+        with patch.object(deck, "get_database", return_value=db), \
+                patch.object(deck, "configured_sources", return_value=[]), \
+                patch.object(pipeline, "reparse_worker_count", return_value=8), \
+                patch.object(pipeline, "reparse", return_value={"failed": 0, "changed": 0}) as reparse, \
+                patch.object(pipeline, "compact_raw_html", return_value={"failed": 0, "changed": 0}) as compact, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["--all"]), 0)
+            reparse.assert_called_with(db, [], dry_run=False, limit=None, workers=8)
+            self.assertEqual(main(["--all", "--workers", "2", "--limit", "10"]), 0)
+            reparse.assert_called_with(db, [], dry_run=False, limit=10, workers=2)
+            self.assertEqual(main(["--all", "--compact-only"]), 0)
+            compact.assert_called_once_with(db, [], dry_run=False, limit=None)
+
+    def test_invalid_worker_options_rejected_before_database_access(self):
+        import runpy
+        from pathlib import Path
+        from contextlib import redirect_stderr
+        import deck
+
+        main = runpy.run_path(str(Path(__file__).resolve().parents[1] / "reparse"))["main"]
+        with patch.object(deck, "get_database") as get_db, redirect_stderr(io.StringIO()):
+            for opts in (["--workers", "0"], ["--workers", "-1"],
+                         ["--compact-only", "--workers", "2"]):
+                with self.assertRaises(SystemExit) as exc:
+                    main(["--all", *opts])
+                self.assertEqual(exc.exception.code, 2)
+            get_db.assert_not_called()
