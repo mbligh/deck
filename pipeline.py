@@ -1038,23 +1038,138 @@ def normalize_image_tables(soup):
         table.replace_with(figure)
 
 
+def external_image_url(value):
+    """Accept HTTP(S) and relative image references, not embedded payloads."""
+    value = (value or "").strip()
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return False
+    return bool(value and not value.startswith("#") and
+                parts.scheme in ("", "http", "https") and
+                (not parts.scheme or parts.hostname))
+
+
+def srcset_image(value):
+    """Choose the largest candidate of one descriptor family, without guessing media."""
+    candidates = []
+    for start, end, stop in srcset_candidates(value):
+        url = value[start:end]
+        descriptor = value[end:stop].strip().rstrip(",").strip()
+        match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(w|x)", descriptor or "1x")
+        if external_image_url(url) and match:
+            candidates.append((float(match[1]), match[2], url))
+    if not candidates or len({entry[1] for entry in candidates}) != 1:
+        return None
+    return max(candidates, key=lambda entry: entry[0])[2]
+
+
 def normalize_lazy_images(soup):
-    """Promote lazy image URLs when the normal source is absent or a placeholder."""
+    """Expose a real source in markup for extractors that only understand img src."""
     for img in soup.find_all("img"):
-        src = (img.get("src") or "").strip()
-        if src and not src.lower().startswith("data:"):
+        if external_image_url(img.get("src")):
             continue
         for attr in ("data-src", "data-lazy-src", "data-original"):
             value = (img.get(attr) or "").strip()
-            try:
-                parts = urlsplit(value)
-            except ValueError:
-                continue
-            if value and parts.scheme in ("", "http", "https") and not value.startswith("#"):
+            if external_image_url(value):
                 img["src"] = value
                 if img.get("data-srcset"):
                     img["srcset"] = img["data-srcset"]
                 break
+        else:
+            for attr in ("srcset", "data-srcset"):
+                value = srcset_image(img.get(attr) or "")
+                if value:
+                    img["src"] = value
+                    break
+            else:
+                picture = img.parent
+                if picture and picture.name == "picture" and len(picture.find_all("img")) == 1:
+                    # Multiple media/format-specific sources may depict different
+                    # content. Use only a single unconditional source.
+                    sources = picture.find_all("source", recursive=False)
+                    if len(sources) == 1 and not sources[0].get("media"):
+                        source = sources[0]
+                        value = srcset_image(source.get("srcset") or source.get("data-srcset") or "")
+                        if value:
+                            img["src"] = value
+
+
+# Do not erase author-supplied semantic or boilerplate class/id signals used
+# by general extractors. Only transparent, structural layout classes qualify.
+LAYOUT_CLASS = re.compile(r"(?:row|col(?:-(?:xs|sm|md|lg|xl|xxl|[0-9]+|auto))*(?:-[0-9]+)?|"
+                          r"grid|grid-row|grid-column|column|columns|container|container-fluid|"
+                          r"layout|wrapper|flex|flex-row|flex-col)")
+LAYOUT_BLOCKS = set("p h1 h2 h3 h4 h5 h6 figure blockquote pre ul ol dl table hr".split())
+
+
+def layout_children(node):
+    return [child for child in node.contents if not isinstance(child, Comment)
+            and (isinstance(child, Tag) or child.strip())]
+
+
+def normalize_article_layout(article):
+    """Flatten transparent layout wrappers without selecting or dropping content.
+
+    Only work inside an already identified article/landmark, never inside
+    captions, tables, headers, side stories or nested semantic components.
+    Unrecognized wrappers remain available as evidence for Readability.
+    """
+    parents = {"div", "section", "article", "main", "center"}
+    for node in reversed(article.find_all(["div", "center", "table"])):
+        if node.parent is None:
+            continue
+        ancestors = list(node.parents)
+        if not any(parent is article for parent in ancestors):
+            continue
+        ancestors = ancestors[:next(i for i, parent in enumerate(ancestors) if parent is article)]
+        if any(parent.name not in parents or parent.name == "article" for parent in ancestors):
+            continue
+        if node.name == "table":
+            # Legacy explicitly presentational, single-cell tables only.
+            if node.get("role") not in ("presentation", "none") or node.find(["table", "th", "caption", "thead", "tfoot"]):
+                continue
+            rows = node.find_all("tr")
+            cells = rows[0].find_all("td", recursive=False) if len(rows) == 1 else []
+            if len(cells) != 1 or cells[0].has_attr("rowspan") or cells[0].has_attr("colspan"):
+                continue
+            # Require an exact structural chain and no attributes that
+            # might identify hidden content, fragment targets or data cells.
+            chain = [node, *rows, *cells, *node.find_all("tbody", recursive=False)]
+            if any(set(part.attrs) - {"role", "align", "width", "height", "border",
+                                      "cellpadding", "cellspacing", "valign"} for part in chain):
+                continue
+            if any(any(not isinstance(child, Tag) or child.name not in {"tbody", "tr", "td"}
+                       for child in layout_children(part)) for part in chain if part is not cells[0]):
+                continue
+            children = layout_children(cells[0])
+            if children and all(isinstance(child, Tag) and child.name in LAYOUT_BLOCKS for child in children):
+                for child in list(cells[0].contents):
+                    node.insert_before(child.extract())
+                node.decompose()
+            continue
+        if set(node.attrs) - {"class", "align"}:
+            continue
+        if any(not LAYOUT_CLASS.fullmatch(cls) for cls in node.get("class", [])):
+            continue
+        children = layout_children(node)
+        if children and all(isinstance(child, Tag) and child.name in LAYOUT_BLOCKS for child in children):
+            node.unwrap()
+
+
+def layout_scope(soup):
+    """Normalize unambiguous landmarks even in older pages without main/article pairs."""
+    articles = soup.find_all("article")
+    mains = soup.find_all("main")
+    if len(articles) == 1:
+        scope = articles[0]
+    elif not articles and len(mains) == 1:
+        scope = mains[0]
+    else:
+        return None
+    if len(scope.find_all("h1")) != 1 or sum(len(p.get_text(" ", strip=True)) for p in scope.find_all("p")) < 200:
+        return None
+    return scope
 
 
 def normalize_featured_image(article):
@@ -1759,6 +1874,9 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
         if inline_figure_selector:
             normalize_inline_figures(candidate, inline_figure_selector)
         normalize_wrapped_images(candidate)
+    scope = candidate if candidate is not None else layout_scope(soup)
+    if scope is not None:
+        normalize_article_layout(scope)
     readability_failed = False
 
     def extract(node):

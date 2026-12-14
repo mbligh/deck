@@ -232,9 +232,23 @@ articles are unchanged until explicitly reparsed.
   elements, scripts, styles, noscript and iframe before extraction.
 - Resolve relative URLs and srcset candidates against the final HTTP URL or
   valid document base; restore lazy images using data-src/data-lazy-src/
-  data-original without replacing real src values.
+  data-original without replacing real src values. When src is missing or
+  embedded, promote a usable srcset/data-srcset candidate (largest width or
+  density within a single descriptor family), or a single unconditional picture
+  source. Leave ambiguous media/format alternatives and real src untouched.
 - Convert only simple image-caption layout tables to semantic figures.
   Preserve real data tables.
+- Before either heuristic parser, flatten transparent block-only layout
+  wrappers (unmarked div/center and recognized generic row/grid/column classes)
+  within an identified article or unambiguous article/main landmark. Keep
+  headings, paragraphs, figures, captions, links and tables in source order.
+  This prevents isolated column wrappers from competing as separate articles.
+  Preserve classes with unknown meaning, IDs, roles, styled/hidden wrappers,
+  mixed text, nested stories and non-layout components as extractor evidence.
+  Unwrap explicitly presentational single-cell tables only when they contain
+  semantic blocks and no ambiguous structure or attributes; retain data tables.
+  This pass does not change the Readability scoring algorithm, discard body
+  content, add host rules or introduce an extraction bypass.
 - Normalize inline-only div.p and consecutive BR paragraph boundaries,
   including legacy FONT wrappers, retaining inline links, punctuation,
   whitespace and existing structured content.

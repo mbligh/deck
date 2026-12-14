@@ -1407,3 +1407,90 @@ class NPRFigureTests(unittest.TestCase):
         self.assertEqual(p.normalize_inline_figures(soup, "div.bucketwrap.image",
             defer_captions=True, caption_selector=".credit-caption"), {})
         self.assertEqual(str(soup), before)
+
+
+class GenericLayoutNormalizationTests(unittest.TestCase):
+    def test_split_layout_retains_sections_photos_and_caption_links(self):
+        first = "The opening part gives background and tells us about the people involved in this story. " * 5
+        last = "The final part describes the results and explains the evidence behind the conclusions. " * 5
+        raw = f"""<main><article><h1>Article title</h1>
+          <div class="row"><div class="col-md-8"><p>{first}</p></div></div>
+          <div class="grid"><div class="column">
+            <figure><div><picture><source srcset="/large.jpg 2x">
+              <img src="/pic.jpg" alt="First image"></picture></div>
+              <figcaption>First caption <a href="/credit">credit</a></figcaption></figure>
+            <figure><img data-srcset="/small.jpg 400w, /second.jpg 800w" alt="Second image">
+              <figcaption>Second caption</figcaption></figure>
+          </div></div>
+          <div class="row"><div class="col-lg-8"><h2>Second heading</h2><p>{last}</p></div></div>
+          <aside>Unrelated recommendation <img src="/unrelated.jpg"></aside>
+          </article></main>"""
+        for host in ("example.com", "another.example"):
+            with self.subTest(host=host):
+                result = p.parse_html(raw, base_url=f"https://{host}/post", parser="readability")
+                for output in (result["cooked"], result["markdown"]):
+                    expected = ("The opening part", "/pic.jpg", "First caption", "/credit",
+                                "/second.jpg", "Second caption", "Second heading", "The final part")
+                    positions = [output.index(item) for item in expected]
+                    self.assertEqual(positions, sorted(positions))
+                    self.assertNotIn("unrelated.jpg", output)
+                    self.assertNotIn("Unrelated recommendation", output)
+                self.assertEqual(result["markdown"].count("/pic.jpg"), 1)
+                self.assertEqual(result["markdown"].count("/second.jpg"), 1)
+                self.assertIn(f"[credit](https://{host}/credit)", result["markdown"])
+
+    def test_legacy_layout_table_and_center_are_transparent(self):
+        raw = """<main><article><h1>Title</h1>
+          <table role="presentation" border="0"><tbody><tr><td>
+           <h2>First section</h2><p>First paragraph <a href="/link">with a link</a>.</p>
+          </td></tr></tbody></table>
+          <center><h2>Second section</h2><p>Second paragraph.</p></center>
+          <table><tr><td>Real data</td></tr></table>
+          </article></main>"""
+        soup = p.BeautifulSoup(raw, "lxml")
+        p.normalize_article_layout(soup.article)
+        self.assertEqual([x.name for x in soup.article.find_all(recursive=False)],
+                         ["h1", "h2", "p", "h2", "p", "table"])
+        self.assertEqual(soup.a["href"], "/link")
+        self.assertEqual(soup.table.get_text(strip=True), "Real data")
+
+    def test_preserve_meaningful_and_ambiguous_wrappers(self):
+        raw = """<article><div class="related"><p>Recommendation</p></div>
+          <div id="target"><p>Link target</p></div>
+          <div style="display:none"><p>Hidden text</p></div>
+          <div class="row"><p>Text</p>Loose text</div>
+          <div role="note"><p>Note</p></div>
+          <figure><div class="row"><p>Caption</p></div></figure>
+          <table role="presentation"><tr><td><p>One</p></td><td><p>Two</p></td></tr></table>
+          <table role="presentation" id="anchor"><tr><td><p>Anchored</p></td></tr></table>
+          <article><div class="row"><p>Nested story</p></div></article></article>"""
+        soup = p.BeautifulSoup(raw, "html.parser")
+        original = str(soup)
+        p.normalize_article_layout(soup.article)
+        self.assertEqual(str(soup), original)
+
+    def test_responsive_images_without_src_and_ambiguous_sources(self):
+        soup = p.BeautifulSoup("""<article>
+          <img srcset="/small.jpg 320w, /large.jpg 1280w">
+          <img data-srcset="/small.jpg 1x, /retina.jpg 2x">
+          <picture><source srcset="/photo.webp 1x, /photo2.webp 2x"><img></picture>
+          <picture><source media="(min-width: 500px)" srcset="/wide.jpg"><img></picture>
+          <picture><source srcset="/photo.webp"><source srcset="/photo.jpg"><img></picture>
+          <img src="/real.jpg" srcset="/other.jpg 2x">
+          <img srcset="javascript:bad 2x, /safe.jpg 1x">
+          <img srcset="/mixed.jpg 2x, /wide.jpg 500w">
+        </article>""", "html.parser")
+        p.normalize_lazy_images(soup)
+        self.assertEqual([img.get("src") for img in soup.find_all("img")],
+                         ["/large.jpg", "/retina.jpg", "/photo2.webp", None, None,
+                          "/real.jpg", "/safe.jpg", None])
+
+    def test_layout_scope_requires_clear_landmark(self):
+        prose = "An ordinary paragraph explaining some interesting news. " * 5
+        for tag in ("article", "main"):
+            soup = p.BeautifulSoup(f"<{tag}><h1>Headline</h1><p>{prose}</p></{tag}>",
+                                   "html.parser")
+            self.assertIs(p.layout_scope(soup), soup.find(tag))
+        soup = p.BeautifulSoup(f"<main><article><h1>A</h1><p>{prose}</p></article>"
+                               f"<article><h1>B</h1><p>{prose}</p></article></main>", "html.parser")
+        self.assertIsNone(p.layout_scope(soup))
