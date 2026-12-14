@@ -24,17 +24,17 @@ function dateLabel(value) {
 let sourceLabels = new Map();
 function metadata(a) { return [a.sources.map(name => sourceLabels.get(name) || name).join(", "), dateLabel(a.date)].filter(Boolean).join(" · "); }
 let filter = [], offset = 0, listVersion = 0, detailVersion = 0;
-let selectedSource, selectedItem, markCurrentRead;
+let selectedSource, selectedItem;
 let loadingList = false, crossingFeed = false;
 let readWrites = Promise.resolve();
-let viewMode = "unread";
-let lastCounts, readerBookmark;
+let viewMode = "unarchived";
+let lastCounts, readerBookmark, readerArchive;
 let refreshGeneration = 0, pendingWrites = 0, refreshing = false;
 const REFRESH_INTERVAL = 60000, PAGE_SIZE = 500;
 const pendingBookmarks = new Set();
+const pendingArchives = new Set();
 
-// Keep every loaded article visible until the list is reloaded.
-// Pagination still counts only rows matching the server's filter.
+// Reading never changes list membership. Archiving changes the Unarchived view.
 function selectItem(item) {
     const previous = selectedItem;
     selectedItem = item;
@@ -44,8 +44,6 @@ function selectItem(item) {
     item.classList.add("selected");
 }
 function updateItemRead(item, read) {
-    const wasRead = item.classList.contains("read");
-    if (viewMode === "unread" && item.inPrefix !== false && wasRead !== read) offset = Math.max(0, offset + (read ? -1 : 1));
     item.classList.toggle("read", read);
 }
 function updateVisibility() {
@@ -54,10 +52,10 @@ function updateVisibility() {
 }
 
 function viewCount(row) {
-    return viewMode === "bookmarked" ? row.bookmark_count : viewMode === "all" ? row.all_count : row.count;
+    return viewMode === "bookmarked" ? row.bookmark_count : viewMode === "all" ? row.all_count : row.unarchived_count;
 }
 function viewTotal(data) {
-    return viewMode === "bookmarked" ? data.total_bookmarked : viewMode === "all" ? data.total_all : data.total;
+    return viewMode === "bookmarked" ? data.total_bookmarked : viewMode === "all" ? data.total_all : data.total_unarchived;
 }
 function totalCountTitle(data) {
     const archived = viewCount(data.archived || {}) || 0;
@@ -83,7 +81,7 @@ function applyCounts(data) {
         } else if (b.hasAttribute("data-feed")) count.textContent = counts.get(b.sourceNames[0]) ?? 0;
     }
     // Reveal newly nonempty feeds/folders; keep zero-count visibility deferred
-    // until normal navigation so the active feed doesn't disappear mid-read.
+    // until normal navigation so the active feed doesn't disappear mid-archive.
     for (const b of sources.querySelectorAll(".source[data-feed]"))
         if (viewMode === "all" || Number(b.querySelector(".count").textContent) > 0) b.hidden = false;
     for (const folder of sources.querySelectorAll("details.feed-folder"))
@@ -142,6 +140,52 @@ function bookmarkButton(id, bookmarked) {
         }
     };
     return button;
+}
+
+function paintArchive(button, archived) {
+    button.archived = Boolean(archived);
+    button.textContent = button.archived ? "Unarchive" : "Archive";
+    button.title = button.archived ? "Return article to Unarchived" : "Archive article (Delete / Backspace)";
+    button.disabled = pendingArchives.has(button.articleId);
+}
+function paintArchivedRow(item, archived) {
+    item.archived = Boolean(archived);
+    item.classList.toggle("archived", item.archived);
+    item.archiveLabel.hidden = !item.archived;
+}
+async function archiveArticle(id, archived) {
+    if (pendingArchives.has(id)) return;
+    pendingArchives.add(id);
+    const control = () => readerArchive?.articleId === id ? readerArchive : null;
+    if (control()) control().disabled = true;
+    try {
+        await writeState("/api/archive", {id, archived});
+        if (control()) paintArchive(control(), archived);
+        const rows = Array.from(articles.querySelectorAll(".item"));
+        const item = rows.find(row => row.articleId === id);
+        if (!item) return;
+        const changed = item.archived !== archived;
+        paintArchivedRow(item, archived);
+        if (viewMode !== "unarchived" || !changed || !archived) return;
+        if (item.inPrefix !== false) offset = Math.max(0, offset - 1);
+        const index = rows.indexOf(item);
+        const wasSelected = item === selectedItem;
+        item.remove();
+        if (!wasSelected) return;
+        selectedItem = null;
+        const next = rows[index + 1] || rows[index - 1];
+        if (next) {
+            selectItem(next);
+            loadDetail(next.articleId, false);
+            next.scrollIntoView?.({block: "nearest", inline: "nearest"});
+        } else {
+            // Fetch another page, or display the empty state if the feed is done.
+            await loadList();
+        }
+    } catch (_) {} finally {
+        pendingArchives.delete(id);
+        if (control()) control().disabled = false;
+    }
 }
 
 async function markSourcesRead(names) {
@@ -352,30 +396,37 @@ function addSourceControl() {
         if (!window.confirm("Mark all currently downloaded articles in this section as read?")) return;
         try { await markSourcesRead([...filter]); } catch (_) {}
     };
-    const viewLabel = element("label", null, "view-selector");
-    const viewBox = element("select");
-    viewBox.setAttribute("aria-label", "Article view");
-    for (const [value, label] of [["all", "View All"], ["bookmarked", "View Bookmarked"], ["unread", "View Unread"]]) {
-        const option = element("option", label);
-        option.value = value;
-        viewBox.append(option);
+    const viewMenu = element("details", null, "view-menu");
+    const viewToggle = element("summary", "View");
+    viewToggle.title = "Article view";
+    const viewOptions = element("div", null, "opml-options");
+    const choices = [];
+    for (const [value, label] of [["all", "All"], ["unarchived", "Unarchived"], ["bookmarked", "Bookmarked"]]) {
+        const choice = element("button", label);
+        choices.push([choice, value]);
+        choice.setAttribute("aria-pressed", String(viewMode === value));
+        choice.onclick = async () => {
+            viewMenu.open = false;
+            await readWrites;
+            if (viewMode === value) return;
+            viewMode = value;
+            for (const [control, mode] of choices) control.setAttribute("aria-pressed", String(mode === value));
+            if (lastCounts) applyCounts(lastCounts);
+            await loadList();
+        };
+        viewOptions.append(choice);
     }
-    viewBox.value = viewMode;
-    viewBox.onchange = async () => {
-        await readWrites;
-        viewMode = viewBox.value;
-        if (lastCounts) applyCounts(lastCounts);
-        menu.open = false;
-        await loadList();
-    };
-    viewLabel.append(viewBox);
+    viewMenu.append(viewToggle, viewOptions);
     const healthButton = element("button", "Source Health…");
     healthButton.onclick = () => { menu.open = false; showSourceHealth(); };
-    options.append(viewLabel, importButton, exportLink, markAll, healthButton);
+    options.append(importButton, exportLink, markAll, healthButton);
     menu.append(toggle, options);
-    toolbar.append(button, menu, input);
+    toolbar.append(button, viewMenu, menu, input);
     box.append(toolbar);
-    document.addEventListener("click", e => { if (!menu.contains(e.target)) menu.open = false; });
+    document.addEventListener("click", e => {
+        if (!menu.contains(e.target)) menu.open = false;
+        if (!viewMenu.contains(e.target)) viewMenu.open = false;
+    });
     return box;
 }
 async function showSourceHealth() {
@@ -549,6 +600,9 @@ function articleRow(a) {
     const b = element("div", null, "item");
     const open = element("button", null, "item-open");
     open.append(element("span", a.title, "item-title"), element("span", metadata(a), "meta"));
+    b.archiveLabel = element("span", "Archived", "archived-label");
+    open.append(b.archiveLabel);
+    paintArchivedRow(b, a.archived);
     b.bookmarkButton = bookmarkButton(a.id, a.bookmarked);
     b.append(open, b.bookmarkButton);
     b.classList.toggle("read", a.read);
@@ -590,9 +644,16 @@ async function refreshArticles() {
         if (generation !== refreshGeneration || loadingList || crossingFeed || pendingWrites) return;
         applyCounts(data.counts);
         const known = new Map(rows.map(row => [row.articleId, row]));
-        // Keep existing DOM nodes, including the selected and session-read rows.
+        // Keep existing DOM nodes, including the selected and displaced rows.
         // Insert new rows at their publication/insertion order, not arrival order.
-        const incoming = data.articles.map(a => known.get(a.id) || articleRow(a));
+        const incoming = data.articles.map(a => {
+            const row = known.get(a.id);
+            if (!row) return articleRow(a);
+            updateItemRead(row, a.read);
+            paintArchivedRow(row, a.archived);
+            if (readerArchive?.articleId === a.id) paintArchive(readerArchive, a.archived);
+            return row;
+        });
         const boundary = incoming.at(-1);
         for (const row of rows) row.inPrefix = !data.more || (boundary && compareRows(row, boundary) <= 0);
         let more = articles.querySelector(".more");
@@ -614,7 +675,7 @@ async function refreshArticles() {
             known.set(row.articleId, row);
         }
         // The next request starts after the authoritative prefix, not the total
-        // visible rows (which may include session-read or displaced rows).
+        // visible rows (which may include displaced rows).
         offset = data.articles.length;
         if (data.more && !more) articles.append(moreButton());
         else if (!data.more && more) more.remove();
@@ -636,7 +697,7 @@ async function loadList(append = false, markFirst = false) {
         detailVersion++;
         offset = 0;
         selectedItem = null;
-        markCurrentRead = null;
+        readerArchive = null;
         readerBookmark = null;
         message(articles, "Loading articles…");
         message(reader, "Select an article.");
@@ -723,7 +784,7 @@ function checkArticleImages(content) {
 }
 async function loadDetail(id, mark = false) {
     const version = ++detailVersion;
-    markCurrentRead = null;
+    readerArchive = null;
     readerBookmark = null;
     message(reader, "Loading article…");
     reader.scrollTop = 0;
@@ -760,14 +821,14 @@ async function loadDetail(id, mark = false) {
             } catch (_) {} finally { toggle.disabled = false; }
         }
         toggle.onclick = () => setRead(!isRead);
-        // The shortcut is one-way, unlike the read/unread toggle.
-        markCurrentRead = () => {
-            if (selectedItem?.articleId === id && !isRead && !toggle.disabled)
-                return setRead(true);
-        };
+        readerArchive = element("button", null, "archive-toggle");
+        readerArchive.articleId = id;
+        paintArchive(readerArchive, selectedItem?.articleId === id ? selectedItem.archived : a.archived);
+        const archiveButton = readerArchive;
+        archiveButton.onclick = () => archiveArticle(id, !archiveButton.archived);
         readerBookmark = bookmarkButton(id, rowBookmark && rowBookmark.bookmarked !== previousBookmark
             ? rowBookmark.bookmarked : a.bookmarked);
-        meta.append(document.createTextNode(" · "), readerBookmark, document.createTextNode(" · "), toggle);
+        meta.append(document.createTextNode(" · "), readerBookmark, document.createTextNode(" · "), toggle, document.createTextNode(" · "), readerArchive);
         page.append(meta);
         const content = element("div", null, "content");
         observeArticleImages(content);
@@ -797,7 +858,7 @@ function nextFeed(current) {
     }
     const index = feeds.indexOf(last);
     if (index < 0) return null;
-    // Sidebar visibility is deferred, so consult the current unread counts.
+    // Sidebar visibility is deferred, so consult the current view counts.
     return feeds.slice(index + 1).find(b => viewMode === "all" || Number(b.querySelector(".count").textContent) > 0) || null;
 }
 async function advanceFeed() {
@@ -823,16 +884,16 @@ async function advanceFeed() {
         crossingFeed = false;
     }
 }
-// Navigate or mark read from any pane, without scrolling the reader.
+// Navigate or archive from any pane, without scrolling the reader.
 document.addEventListener("keydown", async e => {
-    const markRead = e.key === "Backspace" || e.key === "Delete";
-    if (!markRead && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const archive = e.key === "Backspace" || e.key === "Delete";
+    if (!archive && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
         e.target.closest("dialog, input, textarea, select, [contenteditable=true]")) return;
     e.preventDefault();
     if (loadingList || crossingFeed) return;
-    if (markRead) {
-        await markCurrentRead?.();
+    if (archive) {
+        if (!e.repeat && selectedItem && !selectedItem.archived) await archiveArticle(selectedItem.articleId, true);
         return;
     }
     const items = Array.from(articles.querySelectorAll(".item"));

@@ -45,7 +45,7 @@ function setup({realDetail = false} = {}) {
         {id:"4",title:"Four",sources:[2],read:false}
     ];
     data.forEach((a,i) => { a.sort_time = 100-i; });
-    const context = vm.createContext({document, URLSearchParams, data, requests:[], detailCalls:[], readCalls:[], bookmarkCalls:[], realDetail,
+    const context = vm.createContext({document, URLSearchParams, data, requests:[], detailCalls:[], readCalls:[], bookmarkCalls:[], archiveCalls:[], realDetail,
         refreshRequests:[], refreshResult:null, setInterval(fn, ms) { timers.push({fn, ms}); }});
     const code = fs.readFileSync(path.join(__dirname,"../dashboard/static/app.js"),"utf8");
     vm.runInContext(code.replace(/\nloadSources\(\);\s*$/, "") + `
@@ -60,17 +60,23 @@ function setup({realDetail = false} = {}) {
             }
             const query = new URLSearchParams(url.split("?")[1]);
             requests.push(Number(query.get("offset")));
-            const matching = data.filter(a => query.get("view")==="all" || (query.get("view")==="bookmarked" ? a.bookmarked : !a.read));
+            const matching = data.filter(a => query.get("view")==="all" || (query.get("view")==="bookmarked" ? a.bookmarked : !a.archived));
             const start = Number(query.get("offset"));
             return {articles:matching.slice(start,start+2),more:matching.length>start+2};
         };
         if (!realDetail) loadDetail = async (id, mark) => {detailCalls.push([id,mark]);};
-        writeState = async (path, {id, bookmarked}) => {
-            bookmarkCalls.push([id, bookmarked]);
-            data.find(a => a.id === id).bookmarked = bookmarked;
-            applyCounts({total:data.filter(a=>!a.read).length, total_all:data.length,
+        writeState = async (path, {id, bookmarked, archived}) => {
+            if (path === "/api/archive") {
+                archiveCalls.push([id, archived]);
+                data.find(a => a.id === id).archived = archived;
+            } else {
+                bookmarkCalls.push([id, bookmarked]);
+                data.find(a => a.id === id).bookmarked = bookmarked;
+            }
+            applyCounts({total_unarchived:data.filter(a=>!a.archived).length, total_all:data.length,
                 total_bookmarked:data.filter(a=>a.bookmarked).length,
-                groups:[{sources:[{id:1,count:2,all_count:2,bookmark_count:data.filter(a=>a.sources.includes(1)&&a.bookmarked).length}]}]});
+                groups:[{sources:[{id:1,unarchived_count:data.filter(a=>a.sources.includes(1)&&!a.archived).length,
+                    all_count:2,bookmark_count:data.filter(a=>a.sources.includes(1)&&a.bookmarked).length}]}]});
         };
         writeRead = async ({sources, id, read}) => {
             if (id) {
@@ -79,7 +85,7 @@ function setup({realDetail = false} = {}) {
                 return;
             }
             for (const a of data) if (!sources.length || a.sources.some(n=>sources.includes(n))) a.read=true;
-            applyCounts({total:0,groups:[{sources:[{id:1,name:"A",count:0}]}]});
+            applyCounts({total_unarchived:2,groups:[{sources:[{id:1,name:"A",unarchived_count:2}]}]});
         };
     `,context);
     const rows = () => articleList.querySelectorAll(".item");
@@ -92,7 +98,7 @@ function setup({realDetail = false} = {}) {
     return {context,data,rows,source,folder,count,reader,key,timers,articleList};
 }
 
-test("read rows remain visible and append offset counts unread rows only", async () => {
+test("read rows remain visible across reloads and pagination", async () => {
     const {context,data,rows} = setup();
     await context.loadList();
     const [first,second] = rows();
@@ -106,16 +112,16 @@ test("read rows remain visible and append offset counts unread rows only", async
     data[1].read=true;
     context.updateItemRead(second,true);
     await context.loadList(true);
-    assert.equal(context.requests[1],0);
+    assert.equal(context.requests[1],2);
     assert.deepEqual(rows().map(r=>r.articleId),["1","2","3","4"]);
     await context.loadList();
-    assert.deepEqual(rows().map(r=>r.articleId),["3","4"]);
+    assert.deepEqual(rows().map(r=>r.articleId),["1","2"]);
 });
 
-test("unread counts update immediately, visibility updates at list reset", async () => {
+test("unarchived counts update immediately, visibility updates at list reset", async () => {
     const {context,source,folder,count} = setup();
     await context.loadList();
-    context.applyCounts({total:0,groups:[{sources:[{id:1,name:"A",count:0}]}]});
+    context.applyCounts({total_unarchived:0,groups:[{sources:[{id:1,name:"A",unarchived_count:0}]}]});
     assert.equal(count.textContent,0);
     assert.equal(source.hidden,false);
     assert.equal(folder.hidden,false);
@@ -133,7 +139,7 @@ test("bulk read updates visible rows without reloading and refreshes selection t
     assert.ok(rows().every(r=>!r.hidden && r.classList.contains("read")));
     assert.equal(context.detailCalls.length,2);
     await context.loadList(true);
-    assert.equal(context.requests[1],0);
+    assert.equal(context.requests[1],2);
     assert.deepEqual(rows().map(r=>r.articleId),["1","2","3","4"]);
 });
 
@@ -150,38 +156,60 @@ test("View All pagination does not adjust for read-state changes", async () => {
 
 
 for (const shortcut of ["Backspace", "Delete"]) {
-    test(shortcut + " marks read without navigating or replacing the article", async () => {
+    test(shortcut + " archives without changing read status and advances selection", async () => {
         const {context, data, rows, reader, key} = setup({realDetail:true});
         await context.loadList();
         await new Promise(resolve => setImmediate(resolve));
         const [first, second] = rows();
-        const page = reader.children[0];
-        const toggle = page.children[1].children.at(-1);
-        assert.equal(toggle.textContent, "Mark read");
-        reader.scrollTop = 321;
         assert.equal(await key(shortcut), true);
-        assert.equal(data[0].read, true);
-        assert.equal(data[1].read, false);
-        assert.equal(first.classList.contains("read"), true);
-        assert.equal(first.classList.contains("selected"), true);
-        assert.equal(second.classList.contains("selected"), false);
-        assert.equal(toggle.textContent, "Mark unread");
-        assert.equal(reader.children[0], page);
-        assert.equal(reader.scrollTop, 321);
-        assert.equal(context.detailCalls.length, 1);
-        assert.equal(context.requests.length, 1);
-        assert.equal(rows().length, 2);
-        await key(shortcut);
-        assert.equal(context.readCalls.length, 1);
-        await toggle.onclick();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(data[0].archived, true);
         assert.equal(data[0].read, false);
-        await key(shortcut);
-        assert.equal(data[0].read, true);
-        assert.equal(context.readCalls.length, 3);
+        assert.equal(data[1].read, false);
+        assert.equal(second.classList.contains("selected"), true);
+        assert.equal(rows().length, 1);
+        assert.equal(context.archiveCalls.length, 1);
+        assert.equal(context.readCalls.length, 0);
+        assert.equal(vm.runInContext("offset",context), 1);
+        await context.loadList(true);
+        assert.equal(context.requests.at(-1), 1);
+        assert.deepEqual(rows().map(r=>r.articleId),["2","3","4"]);
+        await context.loadList();
+        assert.deepEqual(rows().map(r=>r.articleId),["2","3"]);
     });
 }
+test("All and Bookmarked keep archived rows; archive can be undone without changing read state", async () => {
+    for (const mode of ["all", "bookmarked"]) {
+        const {context, data, rows, reader, key} = setup({realDetail:true});
+        data.forEach(a=>{a.bookmarked=true;});
+        vm.runInContext('viewMode = "'+mode+'"',context);
+        await context.loadList();
+        await new Promise(resolve => setImmediate(resolve));
+        const page = reader.children[0];
+        const toggle = page.children[1].children.at(-3);
+        const archive = page.children[1].children.at(-1);
+        assert.equal(toggle.textContent,"Mark read");
+        await toggle.onclick();
+        assert.equal(data[0].read,true);
+        assert.equal(await key("Delete"),true);
+        assert.equal(data[0].archived,true);
+        assert.equal(data[0].read,true);
+        assert.equal(rows()[0].classList.contains("selected"),true);
+        assert.equal(rows()[0].classList.contains("archived"),true);
+        assert.equal(archive.textContent,"Unarchive");
+        assert.equal(reader.children[0],page);
+        await key("Delete");
+        assert.equal(context.archiveCalls.length,1);
+        await archive.onclick();
+        assert.equal(data[0].archived,false);
+        assert.equal(data[0].read,true);
+        assert.equal(archive.textContent,"Archive");
+        assert.equal(rows()[0].classList.contains("archived"),false);
+        assert.equal(vm.runInContext("offset",context),2);
+    }
+});
 
-test("read shortcuts ignore editing targets, modifiers and absent selection", async () => {
+test("archive shortcuts ignore editing targets, modifiers, repeat and absent selection", async () => {
     const {context, data, key} = setup({realDetail:true});
     await key("Backspace");
     await context.loadList();
@@ -189,9 +217,10 @@ test("read shortcuts ignore editing targets, modifiers and absent selection", as
         assert.equal(await key(shortcut, {target:{closest:()=>({})}}), false);
         assert.equal(await key(shortcut, {ctrlKey:true}), false);
         assert.equal(await key(shortcut, {defaultPrevented:true}), false);
+        await key(shortcut, {repeat:true});
     }
-    assert.equal(data[0].read, false);
-    assert.equal(context.readCalls.length, 0);
+    assert.equal(data[0].archived, undefined);
+    assert.equal(context.archiveCalls.length, 0);
 });
 
 test("bookmark controls synchronize without selecting, reading or reloading", async () => {
@@ -200,7 +229,7 @@ test("bookmark controls synchronize without selecting, reading or reloading", as
     await new Promise(resolve => setImmediate(resolve));
     const [first,second] = rows();
     const page = reader.children[0];
-    const detailBookmark = page.children[1].children.at(-3);
+    const detailBookmark = page.children[1].children.at(-5);
     let stopped = false;
     await second.bookmarkButton.onclick({stopPropagation(){stopped=true;}});
     assert.equal(stopped,true);
@@ -238,8 +267,8 @@ test("View Bookmarked includes read articles and unbookmark adjusts pagination",
 });
 
 function countData(n) {
-    return {total:n,total_all:n,total_bookmarked:0,
-        groups:[{sources:[{id:1,count:n,all_count:n,bookmark_count:0}]}]};
+    return {total_unarchived:n,total_all:n,total_bookmarked:0,
+        groups:[{sources:[{id:1,unarchived_count:n,all_count:n,bookmark_count:0}]}]};
 }
 
 test("minute refresh inserts arrivals in order without disturbing the reader or selection", async () => {
@@ -258,7 +287,7 @@ test("minute refresh inserts arrivals in order without disturbing the reader or 
     const between = {id:"6",title:"Between",sources:[1],sort_time:99.5,read:false};
     data.unshift(latest);
     data.splice(2,0,between);
-    context.refreshResult = {counts:countData(3),articles:[latest,between,data.find(a=>a.id==="2")],more:true};
+    context.refreshResult = {counts:countData(3),articles:[latest,data.find(a=>a.id==="1"),between,data.find(a=>a.id==="2")],more:true};
     assert.equal(timers.length,1);
     assert.equal(timers[0].ms,60000);
     await timers[0].fn();
@@ -274,7 +303,7 @@ test("minute refresh inserts arrivals in order without disturbing the reader or 
     assert.equal(folder.hidden,false);
     assert.equal(context.readCalls.length,0);
     assert.equal(context.detailCalls.length,1);
-    assert.equal(vm.runInContext("offset",context),3);
+    assert.equal(vm.runInContext("offset",context),4);
     await timers[0].fn();
     assert.deepEqual(rows().map(r=>r.articleId),["5","1","6","2"]);
 });
@@ -336,9 +365,9 @@ test("refresh re-bases pagination and avoids duplicates when new rows displace o
 
 test("All articles explains unsubscribed articles and shared memberships in each view", () => {
     const {context} = setup();
-    context.breakdown = {total:347, total_all:1760, total_bookmarked:8,
-        archived:{count:246, all_count:250, bookmark_count:2},
-        overlap:{count:7, all_count:10, bookmark_count:1}};
+    context.breakdown = {total_unarchived:347, total_all:1760, total_bookmarked:8,
+        archived:{unarchived_count:246, all_count:250, bookmark_count:2},
+        overlap:{unarchived_count:7, all_count:10, bookmark_count:1}};
     assert.equal(vm.runInContext("totalCountTitle(breakdown)", context),
         "347 in subscribed feeds = 347 total (340 unique articles; 7 shared feed memberships); 246 from unsubscribed feeds excluded");
     vm.runInContext('viewMode = "all"', context);
@@ -356,4 +385,21 @@ test("a newly nonempty feed is visible immediately after counts change", () => {
     assert.equal(count.textContent,3);
     assert.equal(source.hidden,false);
     assert.equal(folder.hidden,false);
+});
+
+test("View is a top-level menu immediately before the hamburger, defaulting to Unarchived", async () => {
+    const {context} = setup();
+    const toolbar = vm.runInContext("addSourceControl().children[0]",context);
+    const [plus,view,menu] = toolbar.children;
+    assert.equal(plus.textContent,"+");
+    assert.equal(view.children[0].textContent,"View");
+    assert.equal(menu.children[0].textContent,"☰");
+    const options = view.children[1].children;
+    assert.deepEqual(options.map(b=>b.textContent),["All","Unarchived","Bookmarked"]);
+    assert.equal(options[1]["aria-pressed"],"true");
+    assert.ok(menu.children[1].children.every(b=>!b.textContent?.startsWith("View")));
+    await options[0].onclick();
+    assert.equal(vm.runInContext("viewMode",context),"all");
+    assert.equal(options[0]["aria-pressed"],"true");
+    assert.equal(options[1]["aria-pressed"],"false");
 });

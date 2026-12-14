@@ -1,4 +1,4 @@
-"""Compact per-user, per-source read state."""
+"""Compact per-user, per-source sequence state for read and archive flags."""
 from pymongo import ReturnDocument
 
 USER = "mbligh"
@@ -32,9 +32,10 @@ def change(state, seq, read):
 
 
 class ReadState:
-    def __init__(self, db, user=USER):
+    def __init__(self, db, user=USER, *, collection="read_state"):
         self.db = db
         self.user = user
+        self.collection = db[collection]
 
     def snapshot(self, *, allocate=True):
         # Metadata only: sequence allocation is lazy, when downloaded articles
@@ -74,17 +75,19 @@ class ReadState:
         return rows, self.states()
 
     def states(self):
-        return {str(r["source"]): r for r in self.db.read_state.find({"user": self.user})}
+        return {str(r["source"]): r for r in self.collection.find({"user": self.user})}
 
     @staticmethod
-    def is_read(row, states):
+    def is_set(row, states):
         return any(contains(states.get(name, {}), seq)
                    for name, seq in row.get("read_seq", {}).items())
 
+    is_read = is_set  # Existing read-state callers.
+
     def set(self, name, seq, read):
         key = {"_id": {"user": self.user, "source": name}}
-        old = self.db.read_state.find_one(key) or {}
-        self.db.read_state.update_one(key, {"$set": {"user": self.user, "source": name, **change(old, seq, read)}}, upsert=True)
+        old = self.collection.find_one(key) or {}
+        self.collection.update_one(key, {"$set": {"user": self.user, "source": name, **change(old, seq, read)}}, upsert=True)
 
     def mark_all(self, rows, names):
         maxima = {}
@@ -95,8 +98,8 @@ class ReadState:
                     maxima[name] = max(seq, maxima.get(name, 0))
         for name, seq in maxima.items():
             key = {"_id": {"user": self.user, "source": name}}
-            old = self.db.read_state.find_one(key) or {}
+            old = self.collection.find_one(key) or {}
             through = max(seq, old.get("read_through", 0))
             ranges = [[max(lo, through + 1), hi] for lo, hi in old.get("read_ranges", []) if hi > through]
-            self.db.read_state.update_one(key, {"$set": {"user": self.user, "source": name, "read_through": through, "read_ranges": ranges}}, upsert=True)
+            self.collection.update_one(key, {"$set": {"user": self.user, "source": name, "read_through": through, "read_ranges": ranges}}, upsert=True)
 

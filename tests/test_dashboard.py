@@ -50,22 +50,22 @@ class DashboardTest(unittest.TestCase):
         self.data.change_bookmark({"id": str(self.id), "bookmarked": True})
         self.data.change_read({"id": str(mixed), "read": True})
         counts = self.data.sources()
-        self.assertEqual(counts["archived"], {"count": 1, "all_count": 1, "bookmark_count": 1})
-        self.assertEqual(counts["overlap"], {"count": 1, "all_count": 1, "bookmark_count": 1})
+        self.assertEqual(counts["archived"], {"count": 1, "all_count": 1, "bookmark_count": 1, "unarchived_count": 1})
+        self.assertEqual(counts["overlap"], {"count": 1, "all_count": 1, "bookmark_count": 1, "unarchived_count": 1})
         for key, total in (("count", "total"), ("all_count", "total_all"),
-                           ("bookmark_count", "total_bookmarked")):
+                           ("bookmark_count", "total_bookmarked"), ("unarchived_count", "total_unarchived")):
             memberships = sum(s[key] for g in counts["groups"] for s in g["sources"])
             self.assertEqual(counts[total], memberships + (counts["archived"][key] if total == "total_bookmarked" else 0))
         self.assertEqual((counts["total"], counts["total_all"], counts["total_bookmarked"]), (2, 3, 3))
         expected = {"unread": {str(self.id)}, "all": {str(self.id), str(mixed)},
-                    "bookmarked": {str(self.id), str(archived)}}
+                    "bookmarked": {str(self.id), str(archived)}, "unarchived": {str(self.id), str(mixed)}}
         for view, ids in expected.items():
             with self.subTest(view=view):
                 self.assertEqual({r["id"] for r in self.data.list([], 0, view=view)["articles"]}, ids)
                 refresh = self.data.refresh([], view, 500)
                 self.assertEqual({r["id"] for r in refresh["articles"]}, ids)
                 self.assertEqual(refresh["counts"], counts)
-        for view in ("unread", "all"):
+        for view in ("unread", "unarchived", "all"):
             self.assertEqual(self.data.list([retired_id], 0, view=view)["articles"], [])
             self.assertEqual(self.data.refresh([retired_id], view, 500)["articles"], [])
         # An archived unread article must not be marked by global unread.
@@ -77,13 +77,66 @@ class DashboardTest(unittest.TestCase):
             self.data.change_source(source, "delete")
         counts = self.data.sources()
         self.assertEqual((counts["total"], counts["total_all"], counts["total_bookmarked"]), (0, 0, 2))
-        for view in ("unread", "all"):
+        for view in ("unread", "unarchived", "all"):
             self.assertEqual(self.data.list([], 0, view=view)["articles"], [])
             self.assertEqual(self.data.refresh([], view, 500)["articles"], [])
         self.assertEqual({r["id"] for r in self.data.list([], 0, view="bookmarked")["articles"]},
                          {str(self.id), str(archived)})
         self.data.change_read({"action": "all", "sources": [], "view": "bookmarked"})
         self.assertTrue(self.data.detail(str(archived))["read"])
+
+    def test_archive_is_independent_persistent_and_shared(self):
+        article = str(self.id)
+        self.data.change_read({"id": article, "read": True})
+        self.data.change_bookmark({"id": article, "bookmarked": True})
+        self.assertEqual(self.data.sources()["total_unarchived"], 2)
+        self.assertTrue(self.data.list([], 0)["articles"][0]["read"])
+        original = self.db.articles.find_one({"_id": self.id})
+        read_before = list(self.db.read_state.find())
+        counts = self.data.change_archive({"id": article, "archived": True})
+        self.assertEqual(counts["total_unarchived"], 0)
+        self.assertEqual(counts["total_all"], 2)
+        self.assertEqual(counts["total_bookmarked"], 2)
+        self.assertEqual(self.db.articles.find_one({"_id": self.id}), original)
+        self.assertEqual(list(self.db.read_state.find()), read_before)
+        self.assertEqual(self.db.archive_state.count_documents({}), 2)
+        self.assertEqual(self.data.list([], 0)["articles"], [])
+        self.assertEqual(self.data.refresh([], "unarchived", 500)["articles"], [])
+        for view in ("all", "bookmarked"):
+            row = self.data.list([], 0, view=view)["articles"][0]
+            self.assertTrue(row["archived"])
+            self.assertTrue(row["read"])
+            self.assertTrue(row["bookmarked"])
+        self.assertTrue(DashboardData(self.db).detail(article)["archived"])
+        other = DashboardData(self.db, user="other")
+        self.assertFalse(other.detail(article)["archived"])
+        self.data.change_read({"id": article, "read": False})
+        self.assertTrue(self.data.detail(article)["archived"])
+        self.data.change_archive({"id": article, "archived": False})
+        row = self.data.list([], 0)["articles"][0]
+        self.assertFalse(row["archived"])
+        self.assertFalse(row["read"])
+        self.assertTrue(row["bookmarked"])
+        self.assertEqual(self.data.sources()["total_unarchived"], 2)
+        for body in ({"id": "bad", "archived": True}, {"id": article, "archived": 1},
+                     {"id": "000000000000000000000000", "archived": True}):
+            with self.assertRaises(ValueError):
+                self.data.change_archive(body)
+
+    def test_archive_late_download_and_bulk_read_independence(self):
+        self.data.change_archive({"id": str(self.id), "archived": True})
+        late = self.db.articles.insert_one({"title": "Late", "sources": [1],
+            "download": {"status": "succeeded"}}).inserted_id
+        before = list(self.db.archive_state.find())
+        rows = self.data.refresh([], "unarchived", 500)["articles"]
+        self.assertEqual([r["id"] for r in rows], [str(late)])
+        self.assertFalse(rows[0]["archived"])
+        self.assertEqual(list(self.db.archive_state.find()), before)
+        self.data.change_read({"action": "all", "sources": [1], "view": "unarchived"})
+        row = self.data.list([], 0)["articles"][0]
+        self.assertEqual(row["id"], str(late))
+        self.assertTrue(row["read"])
+        self.assertEqual(list(self.db.archive_state.find()), before)
 
     def test_background_refresh_read_only_and_independent_of_interactive_lock(self):
         # Allocate only the preexisting article's sequence; the poll must not
@@ -187,7 +240,7 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(DashboardData(self.db).detail(article)["bookmarked"])
         self.assertFalse(self.data.detail(article)["read"])
         self.data.change_read({"id": article, "read": True})
-        self.assertEqual(self.data.list([], 0)["articles"], [])
+        self.assertEqual(self.data.list([], 0, view="unread")["articles"], [])
         for view in ("all", "bookmarked"):
             rows = self.data.list([1, 2], 0, view=view)["articles"]
             self.assertEqual(len(rows), 1)
@@ -313,7 +366,7 @@ class DashboardTest(unittest.TestCase):
                 self.assertEqual(self.db.folders.find_one({"_id": self.db.subscriptions.find_one({"_id": 1})["folder_id"]})["name"], "World")
                 with urlopen(base + "/api/sources") as response:
                     groups = json.load(response)["groups"]
-                    self.assertIn({"id": 1, "name": "BBC News", "count": 1, "all_count": 1, "bookmark_count": 0},
+                    self.assertIn({"id": 1, "name": "BBC News", "count": 1, "all_count": 1, "bookmark_count": 0, "unarchived_count": 1},
                                   next(g["sources"] for g in groups if g["name"] == "World"))
                 with urlopen(base + "/api/opml") as response:
                     self.assertIn("attachment", response.headers["Content-Disposition"])
@@ -325,6 +378,8 @@ class DashboardTest(unittest.TestCase):
                 with urlopen(req) as response:
                     self.assertEqual(json.load(response)["total"], 0)
                 with urlopen(base + "/api/articles?source=1") as response:
+                    self.assertTrue(json.load(response)["articles"][0]["read"])
+                with urlopen(base + "/api/articles?source=1&view_read=0") as response:
                     self.assertEqual(json.load(response)["articles"], [])
                 with urlopen(base + "/api/articles?source=1&view_read=1") as response:
                     self.assertEqual(len(json.load(response)["articles"]), 1)
@@ -335,6 +390,13 @@ class DashboardTest(unittest.TestCase):
                     self.assertTrue(json.load(response)["articles"][0]["bookmarked"])
                 with urlopen(base + "/api/articles?view=all") as response:
                     self.assertEqual(len(json.load(response)["articles"]), 1)
+                req = Request(base + "/api/archive", data=json.dumps({"id": str(self.id), "archived": True}).encode(), headers={"Origin": base, "Content-Type": "application/json"})
+                with urlopen(req) as response:
+                    self.assertEqual(json.load(response)["total_unarchived"], 0)
+                with urlopen(base + "/api/articles?view=unarchived") as response:
+                    self.assertEqual(json.load(response)["articles"], [])
+                with urlopen(base + "/api/articles?view=bookmarked") as response:
+                    self.assertTrue(json.load(response)["articles"][0]["archived"])
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base + "/api/articles?view=invalid")
                 self.assertEqual(error.exception.code, 400)
@@ -444,7 +506,7 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(self.data.list([1], 0, view_read=True)["articles"][0]["read"])
         entry = next(s for g in self.data.sources()["groups"] for s in g["sources"]
                      if s["id"] == 1)
-        self.assertEqual(entry, {"id": 1, "name": "BBC News.com", "count": 0, "all_count": 1, "bookmark_count": 0})
+        self.assertEqual(entry, {"id": 1, "name": "BBC News.com", "count": 0, "all_count": 1, "bookmark_count": 0, "unarchived_count": 1})
         outline = next(n for n in ET.fromstring(self.data.export_opml()).iter("outline")
                        if n.get("xmlUrl") == "https://bbc.example/rss")
         self.assertEqual(outline.get("text"), "BBC News.com")

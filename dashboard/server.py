@@ -111,6 +111,7 @@ class DashboardData:
         self.job_lock = threading.Lock()
         self.read_lock = threading.RLock()
         self.read_state = ReadState(db, user)
+        self.archive_state = ReadState(db, user, collection="archive_state")
         self.user = user
         self.db.bookmarks.create_index("user")
 
@@ -133,22 +134,39 @@ class DashboardData:
                 self.db.bookmarks.delete_one(key)
             return self.sources()
 
+    def state_snapshot(self, *, allocate=True):
+        return (*self.read_state.snapshot(allocate=allocate), self.bookmarked_ids(),
+                self.archive_state.states())
+
+    def change_archive(self, body):
+        identifier, archived = body.get("id"), body.get("archived")
+        if not isinstance(identifier, str) or not ObjectId.is_valid(identifier) or type(archived) is not bool:
+            raise ValueError("Invalid archive state")
+        with self.read_lock:
+            rows, _ = self.read_state.snapshot()
+            row = next((r for r in rows if r["_id"] == ObjectId(identifier)), None)
+            if row is None:
+                raise ValueError("Article not found")
+            for name, seq in row.get("read_seq", {}).items():
+                self.archive_state.set(int(name), seq, archived)
+            return self.sources()
+
     def sources(self, *, snapshot=None, configured=None):
         configured = deck.configured_sources(self.db) if configured is None else configured
         active = {source.id for source in configured}
         with self.read_lock if snapshot is None else nullcontext():
-            rows, states, bookmarks = snapshot if snapshot is not None else (
-                *self.read_state.snapshot(), self.bookmarked_ids())
-            counts, all_counts, bookmark_counts = {}, {}, {}
-            archived = dict.fromkeys(("count", "all_count", "bookmark_count"), 0)
+            rows, states, bookmarks, archives = snapshot if snapshot is not None else self.state_snapshot()
+            counts, all_counts, bookmark_counts, unarchived_counts = {}, {}, {}, {}
+            archived = dict.fromkeys(("count", "all_count", "bookmark_count", "unarchived_count"), 0)
             overlap = archived.copy()
             for row in rows:
                 names = active.intersection(row.get("sources", []))
                 bookmarked = row["_id"] in bookmarks
                 is_unread = not self.read_state.is_read(row, states)
+                is_unarchived = not self.archive_state.is_set(row, archives)
                 # Count feed memberships, not distinct articles, for the
                 # sidebar total. Track historical-only rows and shared
-                # memberships for the tooltip and archived bookmarks.
+                # memberships for the tooltip and unsubscribed bookmarks.
                 breakdown = archived if not names else overlap
                 extra = 1 if not names else len(names) - 1
                 breakdown["all_count"] += extra
@@ -156,24 +174,30 @@ class DashboardData:
                     breakdown["bookmark_count"] += extra
                 if is_unread:
                     breakdown["count"] += extra
+                if is_unarchived:
+                    breakdown["unarchived_count"] += extra
                 for name in names:
                     all_counts[name] = all_counts.get(name, 0) + 1
                     if bookmarked:
                         bookmark_counts[name] = bookmark_counts.get(name, 0) + 1
                     if is_unread:
                         counts[name] = counts.get(name, 0) + 1
+                    if is_unarchived:
+                        unarchived_counts[name] = unarchived_counts.get(name, 0) + 1
         folders = list(self.db.folders.find())
         groups = {r["_id"]: {"id": r["_id"], "name": r["name"], "sources": []} for r in folders}
         for source in configured:
             groups[source.folder_id]["sources"].append({"id": source.id, "name": source.name,
                                                         "count": counts.get(source.id, 0),
                                                         "all_count": all_counts.get(source.id, 0),
-                                                        "bookmark_count": bookmark_counts.get(source.id, 0)})
+                                                        "bookmark_count": bookmark_counts.get(source.id, 0),
+                                                        "unarchived_count": unarchived_counts.get(source.id, 0)})
         order = sorted(groups.values(), key=lambda g: (
             DEFAULT_SECTIONS.index(g["name"]) if g["name"] in DEFAULT_SECTIONS else len(DEFAULT_SECTIONS),
             g["name"].casefold()))
         return {"total": sum(counts.values()), "total_all": sum(all_counts.values()),
                 "total_bookmarked": sum(bookmark_counts.values()) + archived["bookmark_count"],
+                "total_unarchived": sum(unarchived_counts.values()),
                 "groups": order,
                 "archived": archived, "overlap": overlap,
                 "sections": [g["name"] for g in order],
@@ -345,8 +369,8 @@ class DashboardData:
                 selected = active.intersection(names) if names else active
                 if selected:
                     self.read_state.mark_all(rows, selected)
-                # Global bookmark view includes archived bookmarks, but
-                # never mark unrelated hidden archive articles as read.
+                # Global bookmark view includes unsubscribed bookmarks, but
+                # never mark unrelated unsubscribed articles as read.
                 if not names and body.get("view") == "bookmarked":
                     bookmarks = self.bookmarked_ids()
                     for row in rows:
@@ -365,16 +389,16 @@ class DashboardData:
                     self.read_state.set(int(name), seq, read)
             return self.sources()
 
-    def list(self, sources, offset, view_read=False, *, view=None, snapshot=None, limit=None, active=None):
+    def list(self, sources, offset, view_read=None, *, view=None, snapshot=None, limit=None, active=None):
         limit = ARTICLE_PAGE_SIZE if limit is None else limit
         # Keep old clients' view_read parameter working.
-        view = view if view is not None else ("all" if view_read else "unread")
-        if view not in ("unread", "all", "bookmarked"):
+        view = view if view is not None else ("unarchived" if view_read is None else "all" if view_read else "unread")
+        if view not in ("unread", "unarchived", "all", "bookmarked"):
             raise ValueError("Invalid article view")
         query = dict(VISIBLE_ARTICLES)
         selected = set(sources)
         if view != "bookmarked":
-            # Global All/Unread and explicit source filters exclude articles
+            # Global All/Unarchived and legacy Unread filters exclude articles
             # that have no active subscription (including an empty catalog).
             if active is None:
                 active = {r["_id"] for r in self.db.subscriptions.find({}, {"_id": 1})}
@@ -384,13 +408,14 @@ class DashboardData:
             query["sources"] = {"$in": list(selected)}
         # Project before sorting: raw/cooked HTML can exceed Atlas's sort memory cap.
         with self.read_lock if snapshot is None else nullcontext():
-            rows, states, bookmarks = snapshot if snapshot is not None else (
-                *self.read_state.snapshot(), self.bookmarked_ids())
+            rows, states, bookmarks, archives = snapshot if snapshot is not None else self.state_snapshot()
             by_id = {row["_id"]: row for row in rows}
             if view != "all" or snapshot is not None:
                 ids = [row["_id"] for row in reversed(rows)
                        if ((view == "bookmarked" and not sources) or selected.intersection(row.get("sources", [])))
-                       and (row["_id"] in bookmarks if view == "bookmarked" else view == "all" or not self.read_state.is_read(row, states))]
+                       and (row["_id"] in bookmarks if view == "bookmarked" else
+                            not self.archive_state.is_set(row, archives) if view == "unarchived" else
+                            view == "all" or not self.read_state.is_read(row, states))]
                 query["_id"] = {"$in": ids[offset:offset + limit + 1]}
                 offset = 0
         rows = list(self.articles.aggregate([
@@ -401,14 +426,14 @@ class DashboardData:
             {"$skip": offset},
             {"$limit": limit + 1},
         ]))
-        return {"articles": [{**article_meta(r), "read": self.read_state.is_read(by_id.get(r["_id"], {}), states), "bookmarked": r["_id"] in bookmarks} for r in rows[:limit]], "more": len(rows) > limit}
+        return {"articles": [{**article_meta(r), "read": self.read_state.is_read(by_id.get(r["_id"], {}), states), "bookmarked": r["_id"] in bookmarks, "archived": self.archive_state.is_set(by_id.get(r["_id"], {}), archives)} for r in rows[:limit]], "more": len(rows) > limit}
 
     def refresh(self, sources, view, limit):
         # A polling request never allocates read sequences or holds read_lock.
         # Articles without a sequence are unread until foreground allocation.
-        if not 1 <= limit <= 100000 or view not in ("all", "unread", "bookmarked"):
+        if not 1 <= limit <= 100000 or view not in ("all", "unread", "unarchived", "bookmarked"):
             raise ValueError("Invalid refresh request")
-        snapshot = (*self.read_state.snapshot(allocate=False), self.bookmarked_ids())
+        snapshot = self.state_snapshot(allocate=False)
         configured = deck.configured_sources(self.db)
         return {"counts": self.sources(snapshot=snapshot, configured=configured),
                 **self.list(sources, 0, view=view, snapshot=snapshot, limit=limit,
@@ -430,6 +455,7 @@ class DashboardData:
             else:
                 states = self.read_state.states()
             result["read"] = self.read_state.is_read(row, states)
+            result["archived"] = self.archive_state.is_set(row, self.archive_state.states())
             result["bookmarked"] = self.db.bookmarks.find_one({"_id": {"user": self.user, "article": row["_id"]}}, {"_id": 1}) is not None
         base = safe_url(row.get("download", {}).get("final_url")) or result["url"]
         parsed = row.get("parse", {})
@@ -457,7 +483,7 @@ def make_handler(data):
             self.respond(status, json.dumps(value, ensure_ascii=False).encode())
 
         def do_POST(self):
-            if self.path not in ("/api/sources", "/api/source-action", "/api/opml", "/api/read", "/api/bookmark", "/api/discover"):
+            if self.path not in ("/api/sources", "/api/source-action", "/api/opml", "/api/read", "/api/bookmark", "/api/archive", "/api/discover"):
                 return self.json(404, {"error": "Not found"})
             # JSON-only same-origin requests; reject cross-site browser writes.
             if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
@@ -475,6 +501,8 @@ def make_handler(data):
                     return self.json(200, discover(body.get("query")))
                 if self.path == "/api/read":
                     return self.json(200, data.change_read(body))
+                if self.path == "/api/archive":
+                    return self.json(200, data.change_archive(body))
                 if self.path == "/api/bookmark":
                     return self.json(200, data.change_bookmark(body))
                 if self.path == "/api/opml":
@@ -505,14 +533,14 @@ def make_handler(data):
                     params = parse_qs(url.query, max_num_fields=100)
                     return self.json(200, data.refresh(
                         [int(n) for n in params.get("source", [])],
-                        params.get("view", ["unread"])[0],
+                        params.get("view", ["unarchived"])[0],
                         int(params.get("limit", [str(ARTICLE_PAGE_SIZE)])[0])))
                 if url.path == "/api/articles":
                     params = parse_qs(url.query, max_num_fields=100)
                     offset = int(params.get("offset", ["0"])[0])
                     if not 0 <= offset <= 100000:
                         raise ValueError("Invalid offset")
-                    return self.json(200, data.list([int(n) for n in params.get("source", [])], offset, params.get("view_read", ["0"])[0] == "1", view=params.get("view", [None])[0]))
+                    return self.json(200, data.list([int(n) for n in params.get("source", [])], offset, (params["view_read"][0] == "1" if "view_read" in params else None), view=params.get("view", [None])[0]))
                 if url.path.startswith("/api/articles/"):
                     result = data.detail(url.path.rsplit("/", 1)[1])
                     if result is not None:
@@ -531,7 +559,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8788)
-    parser.add_argument("--user", default=USER, help="Trusted-LAN read and bookmark profile")
+    parser.add_argument("--user", default=USER, help="Trusted-LAN read, archive and bookmark profile")
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535")

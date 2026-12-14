@@ -47,7 +47,7 @@ RSS/Atom / custom source
 | `commands.py`, `index`, `download`, `run`, `pull` | One-shot CLI orchestration (`pull` aliases index) |
 | `reparse`, `migrate_catalog` | Offline maintenance of stored articles/schema |
 | `deck_dashboard`, `dashboard/server.py` | Native Python ThreadingHTTPServer, JSON API, HTML sanitization, subscription mutations |
-| `dashboard/read_state.py` | Per-user/per-source high-water marks and read ranges |
+| `dashboard/read_state.py` | Shared compact per-user/per-source read and archive sequence ranges |
 | `dashboard/discovery.py` | Feed URL autodiscovery and external feed-directory search |
 | `dashboard/static/` | Static index.html, style.css, app.js, and red mixer-slider SVG favicon |
 | `metadata/sites.json` | Site throttling and exact-host parser overrides; identical configuration required across workers |
@@ -68,6 +68,7 @@ No local database fallback exists.
 | `articles` | BSON ObjectId, unique normalized `url`, numeric `sources` array, title, summary, time, inserted, last_seen, source_metadata, download/parse state, raw_html, raw_html_encoding, cooked, markdown, read_seq; optional thumbnail |
 | `bookmarks` | One document per bookmarked article and user, composite `_id: {user, article}`, indexed user and BSON article ObjectId; independent of read state |
 | `read_state` | Composite `_id` object {user, source}, plus user, numeric source ID, read_through, read_ranges |
+| `archive_state` | Separate per-user/source compact archive ranges using the same read_seq and range representation as read_state; absent means unarchived |
 | `read_counters` | Numeric source `_id`, `next` (highest allocated read sequence) |
 | `catalog_counters` | Separate atomic integer allocators for `sources` and `folders`; IDs are never reused |
 | `retired_sources` | Numeric ID and historical name of unsubscribed/orphaned sources, for old article labels |
@@ -330,22 +331,22 @@ JSON POSTs, with bounded request size.
 - Only download.status=succeeded articles are visible, even if parsing failed.
   Lists are newest publication first with insertion time and ID tie-breakers;
   500 items per page, then Load More. All articles and each folder/source
-  have selectable lists. Sidebar counts represent the active view (unread,
+  have selectable lists. Sidebar counts represent the active view (unarchived,
   bookmarked or all). All articles displays the sum of active source counts
   (shared articles count once per active source, but list rows are deduplicated).
-  View All and View Unread exclude articles with no active subscription;
-  View Bookmarked includes archived-only bookmarks once in the global count
-  and list. The tooltip explains shared memberships and archived exclusions.
+  View All and View Unarchived exclude articles with no active subscription;
+  View Bookmarked includes unsubscribed-only bookmarks once in the global count
+  and list. The tooltip explains shared memberships and unsubscribed-feed exclusions.
   Foreground lists and background refresh apply the same visibility rules.
   Historical articles remain in storage; global mark-all-read affects active
-  sources, plus archived-only bookmarks when in View Bookmarked.
+  sources, plus unsubscribed-only bookmarks when in View Bookmarked.
 - While the dashboard is open, a 60-second asynchronous refresh checks Atlas
   for newly available articles and updated counts. It reveals newly nonempty
   sources/folders and merges the current view's loaded article prefix in
-  publication order without resetting the reader, selection, or session-read
+  publication order without resetting the reader, selection, or displaced
   rows. Pagination is rebased against the server and deduplicated. Slow or
   failed checks do not interrupt navigation; overlapping polls and stale
-  replies after navigation or read/bookmark writes are discarded. The poll
+  replies after navigation or read/archive/bookmark writes are discarded. The poll
   reads projected metadata only and does not hold the interactive read lock
   or allocate read sequences; the next foreground request allocates as usual.
 - Reader displays allowlisted reconstructed cooked HTML or legacy parse.html;
@@ -357,8 +358,11 @@ JSON POSTs, with bounded request size.
 - Up/Down navigates the current list; Down at the end loads more or advances
   to the next nonempty feed, skipping hidden feeds and avoiding overlapping
   folder-wide lists. No wrap after final feed or All articles. Backspace and
-  Delete mark the displayed article read without advancing, reloading it,
-  or changing its scroll position; they do not toggle it back to unread.
+  Delete archive the selected article without changing read or bookmark state.
+  In Unarchived it disappears and selection moves to an adjacent article
+  (without marking that article read); All and Bookmarked retain the row.
+  Archive is one-way on the keyboard; the reader has an Unarchive action
+  to restore it. Repeated keydown events do not archive successive articles.
   Keyboard shortcuts do not intercept editing fields or dialogs.
 - Plus button accepts RSS/Atom URL, website URL or publication keyword.
   Discovery validates direct feeds, HTML autodiscovery/feed links, common
@@ -368,7 +372,12 @@ JSON POSTs, with bounded request size.
   subscription immediately, then indexes/downloads up to 100 articles in a
   background thread; later cron runs handle remaining work. Import job
   progress is only in memory.
-- Hamburger menu contains a three-way View All / View Bookmarked / View Unread selector (default Unread), mark section read, OPML import/export. Bookmark icons appear in the article list and reader; they toggle saving without changing read state or selection.
+- A separate View menu immediately left of the hamburger selects All,
+  Unarchived (default), or Bookmarked. The hamburger retains mark section
+  read and OPML import/export. Bookmark icons appear in the list and reader;
+  they toggle saving without changing read/archive state or selection.
+  Archived rows are labelled in All and Bookmarked. No read/unread view
+  filter remains in the UI; unread titles remain bold.
   OPML 1/2 import retains nested paths as flat folder labels, skips duplicate
   normalized URLs and assigns unique names; scheduled indexing handles those
   imports. Export groups active RSS URLs by current folder/name, omitting
@@ -382,18 +391,19 @@ Main API routes:
 
 | Method/path | Purpose |
 | --- | --- |
-| GET /api/sources | Folder/source ID/name map and unread, all and bookmark counts, including historical labels |
-| GET /api/refresh?source=17&view=unread&limit=500 | Read-only background sidebar counts and current sorted article prefix |
-| GET /api/articles?source=17&offset=0&view=unread | Paginated metadata list with read/bookmarked flags; view=unread/all/bookmarked; repeat source for folder-wide filter (legacy view_read supported) |
-| GET /api/articles/{article_id} | Sanitized reader content, metadata, parse status and read/bookmarked flags |
+| GET /api/sources | Folder/source ID/name map and unarchived, all and bookmark counts (legacy unread counts retained), including historical labels |
+| GET /api/refresh?source=17&view=unarchived&limit=500 | Read-only background sidebar counts and current sorted article prefix |
+| GET /api/articles?source=17&offset=0&view=unarchived | Paginated metadata list with read/archived/bookmarked flags; view=unarchived/all/bookmarked; repeat source for folder-wide filter (legacy unread and view_read supported) |
+| GET /api/articles/{article_id} | Sanitized reader content, metadata, parse status and read/archived/bookmarked flags |
 | POST /api/discover | Search/direct discovery of available feeds |
 | POST /api/sources; GET /api/source-job?id=17 | Add a subscription and poll background import |
 | POST /api/source-action | Rename, move or delete source/folder by numeric ID |
 | GET/POST /api/opml | Export/import OPML |
 | POST /api/bookmark | Set per-user bookmark state with article id and bookmarked boolean; returns updated counts |
 | POST /api/read | Mark article read/unread or mark selected sources/all read |
+| POST /api/archive | Set per-user archive state with article id and archived boolean; returns updated counts |
 
-### Read tracking
+### Read and archive tracking
 
 One record per user/source, using a contiguous high-water mark plus inclusive
 merged read_ranges for exceptions. Stable sequence numbers are allocated lazily
@@ -404,20 +414,25 @@ regardless of publication date; never renumber a source after allocation.
 Shared articles are considered read if **any** source membership is read.
 Explicit article read/unread updates all memberships; mark all read advances
 the selected source ranges. The first automatically previewed item is not
-marked read; deliberate selection marks read after display. View Unread
-is the default. Newly read or unbookmarked rows remain visible in the current
-filtered list until switching feeds/folders, refreshing or changing the view;
-counts update immediately. Pagination tracks matching rows to avoid skips.
-View Bookmarked includes saved articles regardless of read state; bookmarks
-survive unsubscribing because they refer to the stable article ID, and are
-stored independently per profile. Empty sources and folders are hidden on
-unread/bookmarked reloads, but shown in View All. Mark unread reverses an
-individual selection. There is no automatic history expiration.
+marked read; deliberate selection marks read after display. Reading or marking
+unread changes only typography; read articles remain visible in Unarchived.
+Archive status independently uses the same compact interval code and sequence
+numbers in a separate archive_state collection; an article is archived if any
+membership is archived, and explicit archiving/unarchiving sets all memberships.
+Existing read state is not implicitly archived; absent archive state means
+unarchived. No article content or bookmarks are removed by archiving.
+Unarchived is the default view. All includes archived and unarchived articles
+from subscribed feeds; Bookmarked includes saved articles regardless of read
+or archive state, even from unsubscribed feeds. Counts sum matching feed
+memberships, with the historical-only bookmark exception. Empty sources and
+folders are hidden on unarchived/bookmarked reloads, but shown in All.
+Mark unread reverses an individual selection. There is no automatic history
+expiration.
 
-The dashboard computes read-state snapshots from projected article metadata and
+The dashboard computes read/archive-state snapshots from projected article metadata and
 per-source state in memory, not a join or individual per-article DB lookup.
 This is appropriate for the current small database, but whole-catalog scans
-may become a scaling concern. One dashboard process serializes read-state
+may become a scaling concern. One dashboard process serializes read/archive-state
 writes; multi-process/multi-user concurrency and authentication are not yet
 designed as production features.
 
@@ -491,7 +506,7 @@ unnecessary video player HTML and compacting raw storage substantially reduced
 usage. The current storage headroom is not recorded here; check live Atlas
 stats before large migrations. The existing `./export_all` exports only
 articles/sites into ignored exports/; it is **not a full database backup**.
-Use a full database backup including catalog, counters, bookmarks and read state for
+Use a full database backup including catalog, counters, bookmarks, archive and read state for
 schema changes. No automatic retention/pruning policy is implemented.
 
 ### Numeric catalog migration (already completed on the current database)
@@ -637,7 +652,7 @@ subscriptions without writing to Atlas. Run `./migrate_https --apply` to
 change only validated URLs, optionally with repeatable `--source NAME`.
 The executable uses standard TLS-verified curl, HTTPS-only redirects, bounded
 requests and feedparser validation. Source IDs, folder membership, article and
-read/bookmark records are unchanged. Duplicate URLs and concurrent subscription
+read/archive/bookmark records are unchanged. Duplicate URLs and concurrent subscription
 changes are reported instead of overwritten. Failed URLs are retained and
 the command exits nonzero if any endpoints fail or conflict. Old endpoint
 health telemetry remains historical; subsequent indexing records the new URL.
