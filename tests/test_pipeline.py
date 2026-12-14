@@ -966,6 +966,16 @@ class ArsTechnicaTests(unittest.TestCase):
                     self.assertLess(output.index("diagram.png"), output.index("The middle part"))
                     self.assertLess(output.index("The middle part"), output.index("The final part"))
 
+    def test_non_zoomable_header_photo(self):
+        raw = ('<main><article><header><div><img class="intro-image" src="/hero.png"></div>'
+               '<div class="caption-content">Credit: Example</div></header>'
+               '<div class="post-content"><p>' + "A substantial article about technology. " * 8 +
+               '</p></div></article></main>')
+        url = "https://arstechnica.com/gadgets/example/"
+        result = p.downloader_for(url).parse_html(raw, base_url=url)
+        self.assertEqual(result["markdown"].count("/hero.png"), 1)
+        self.assertEqual(result["markdown"].count("Credit: Example"), 1)
+
     def test_decline_ambiguous_header_and_keep_unmarked_sections(self):
         for extra in ('<img src="/other.jpg">', '<video></video>',
                       '<img class="intro-image" src="/other.jpg">'):

@@ -1421,39 +1421,44 @@ def normalize_ars_figures(article):
     if len(headers) == 1:
         header = headers[0]
         lightboxes = header.select(".ars-lightbox")
-        if len(lightboxes) == 1:
-            box = lightboxes[0]
-            images = box.select("img.intro-image")
-            if len(images) == 1 and not box.find(["video", "audio", "svg", "canvas", "iframe"]):
-                image = images[0]
-                link = image.find_parent("a")
-                variants = [img for img in box.find_all("img") if img is not image]
-                labels = [" ".join(n.get_text(" ", strip=True).split())
-                          for n in header.select(".caption-content")]
-                labels = {label for label in labels if label}
-                try:
-                    src = urlsplit(image.get("src", ""))
-                except ValueError:
-                    src = None
-                if (src and src.scheme in ("http", "https") and src.hostname
-                        and len(labels) <= 1 and link and box in link.parents
-                        and all(img.find_parent("a") is link and "hidden" in img.get("class", [])
-                                for img in variants)
-                        and (not box.get_text(strip=True) or
-                             " ".join(box.get_text(" ", strip=True).split()) in labels)):
-                    lead = soup.new_tag("figure")
-                    lead.append(soup.new_tag("img", src=image["src"], alt=image.get("alt", "")))
-                    if labels:
-                        caption = soup.new_tag("figcaption")
-                        caption.string = next(iter(labels))
-                        lead.append(caption)
-                    # Restore this explicitly marked lead after extraction,
-                    # rather than let Readability score competing header divs.
-                    box.decompose()
-                    for duplicate in header.select(".caption-content"):
-                        if (" ".join(duplicate.get_text(" ", strip=True).split()) in labels
-                                and not duplicate.find(["img", "video", "audio", "iframe"])):
-                            duplicate.decompose()
+        images = header.select("img.intro-image")
+        if len(images) == 1 and len(lightboxes) <= 1:
+            image = images[0]
+            box = lightboxes[0] if lightboxes else image.parent
+            link = image.find_parent("a")
+            variants = [img for img in box.find_all("img") if img is not image]
+            labels = {" ".join(n.get_text(" ", strip=True).split())
+                      for n in header.select(".caption-content")}
+            labels.discard("")
+            try:
+                src = urlsplit(image.get("src", ""))
+            except ValueError:
+                src = None
+            # Some lead assets are a single non-zoomable image. Lightboxes
+            # may also expose a hidden responsive variant under the same link.
+            responsive = (link and box in link.parents and
+                          all(img.find_parent("a") is link and "hidden" in img.get("class", [])
+                              for img in variants))
+            single = not lightboxes and len(header.find_all("img")) == 1
+            if (src and src.scheme in ("http", "https") and src.hostname
+                    and box in image.parents and len(labels) <= 1
+                    and not box.find(["video", "audio", "svg", "canvas", "iframe"])
+                    and (responsive or single)
+                    and (not box.get_text(strip=True) or
+                         " ".join(box.get_text(" ", strip=True).split()) in labels)):
+                lead = soup.new_tag("figure")
+                lead.append(soup.new_tag("img", src=image["src"], alt=image.get("alt", "")))
+                if labels:
+                    caption = soup.new_tag("figcaption")
+                    caption.string = next(iter(labels))
+                    lead.append(caption)
+                # Restore this explicitly marked lead after extraction,
+                # rather than let Readability score competing header divs.
+                box.decompose()
+                for duplicate in header.select(".caption-content"):
+                    if (" ".join(duplicate.get_text(" ", strip=True).split()) in labels
+                            and not duplicate.find(["img", "video", "audio", "iframe"])):
+                        duplicate.decompose()
 
     for figure in article.select(".post-content figure.ars-wp-img-shortcode"):
         if figure.find_parent("article") is not article:
