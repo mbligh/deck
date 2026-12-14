@@ -1413,6 +1413,71 @@ def normalize_bbc_news_blocks(article, captions):
 
 
 
+def normalize_ars_galleries(article):
+    """Expose explicitly marked Ars gallery photos in order, without UI duplicates."""
+    soup = BeautifulSoup("", "html.parser")
+    for gallery in article.select(".post-content > div.ars-lightbox"):
+        if gallery.find_parent("article") is not article:
+            continue
+        images = gallery.select("img.ars-gallery-image")
+        items = gallery.select(".ars-lightbox-item")
+        if (not images or len(images) != len(items) or len(images) != len(gallery.find_all("img"))
+                or gallery.find(["video", "audio", "iframe", "canvas"])):
+            continue
+        photos = []
+        labels = []
+        image_links = []
+        for item in items:
+            item_images = item.select("img.ars-gallery-image")
+            if len(item_images) != 1:
+                break
+            image = item_images[0]
+            caption_id = image.get("aria-labelledby", "")
+            captions = item.select(".pswp-caption-content")
+            if (len(captions) != 1 or not caption_id or captions[0].get("id") != caption_id
+                    or gallery.find_all(id=caption_id) != captions or captions[0].find("a")):
+                break
+            caption = captions[0]
+            link = image.find_parent("a")
+            try:
+                src = urlsplit(image.get("src", ""))
+                if src.scheme not in ("http", "https") or not src.hostname:
+                    break
+            except ValueError:
+                break
+            if link is None or item not in link.parents:
+                break
+            labels.append(caption)
+            image_links.append(link)
+            photos.append((image, caption.get_text(" ", strip=True)))
+        if len(photos) != len(images):
+            continue
+        # The lightbox contains responsive desktop/mobile caption duplicates.
+        # Decline mixed content instead of discarding unexplained text or links.
+        def key(node):
+            return " ".join(node.get_text(" ", strip=True).split())
+
+        known = {key(caption) for caption in labels}
+        duplicates = gallery.select(".ars-gallery-caption-content")
+        if any(key(node) not in known or node.find("a") for node in duplicates):
+            continue
+        if any(str(t).strip() and not isinstance(t, Comment)
+               and not any(parent is node for parent in t.parents for node in labels + duplicates)
+               for t in gallery.find_all(string=True)):
+            continue
+        if any(not any(link is expected for expected in image_links) for link in gallery.find_all("a")):
+            continue
+        for image, caption in photos:
+            paragraph = soup.new_tag("p")
+            paragraph.append(soup.new_tag("img", src=image["src"], alt=image.get("alt", "")))
+            gallery.insert_before(paragraph)
+            if caption:
+                label = soup.new_tag("p")
+                label.string = " ".join(caption.split())
+                gallery.insert_before(label)
+        gallery.decompose()
+
+
 def normalize_ars_figures(article):
     """Normalize Ars lightboxes without retaining responsive duplicates or avatars."""
     soup = BeautifulSoup("", "html.parser")
@@ -1472,6 +1537,7 @@ def normalize_ars_figures(article):
                     and not duplicate.find(["img", "video", "audio", "svg", "canvas", "iframe"])):
                 duplicate.decompose()
     normalize_inline_figures(article, ".post-content figure.ars-wp-img-shortcode")
+    normalize_ars_galleries(article)
     return lead
 
 

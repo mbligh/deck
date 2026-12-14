@@ -966,6 +966,45 @@ class ArsTechnicaTests(unittest.TestCase):
                     self.assertLess(output.index("diagram.png"), output.index("The middle part"))
                     self.assertLess(output.index("The middle part"), output.index("The final part"))
 
+    def test_multi_photo_lightbox_galleries(self):
+        from dashboard.server import sanitize
+        def card(name, caption):
+            return (f'<div class="ars-lightbox-item"><a href="/{name}-full.jpg">'
+                    f'<img class="ars-gallery-image" src="/{name}.jpg" alt="{name}" aria-labelledby="caption-{name}"></a>'
+                    f'<div class="pswp-caption-content" id="caption-{name}">{caption}'
+                    '<div class="ars-gallery-caption-credit">Photo credit</div></div></div>'
+                    f'<div class="ars-gallery-caption-content"><span>{caption}</span><span>Photo credit</span></div>')
+        first = "The opening paragraph explains the context and why this vehicle is significant. " * 5
+        last = "The closing paragraph discusses the design, features and performance in detail. " * 5
+        raw = ('<main><article><header><div><img class="intro-image" src="/hero.jpg"></div></header>'
+               '<div><div class="post-content"><p>' + first + '</p><div class="ars-lightbox align-fullwidth">'
+               + card("rear", "Rear view") + card("side", "Side view") + '</div></div></div>'
+               '<div><div class="post-content"><p>' + last + '</p><div class="ars-lightbox align-fullwidth">'
+               + card("interior", "Interior view") + '</div></div></div></article>'
+               '<aside><img src="/other.jpg"></aside></main>')
+        url = "https://arstechnica.com/cars/example/"
+        result = p.downloader_for(url).parse_html(raw, base_url=url)
+        for output in (result["cooked"], result["markdown"], sanitize(result["cooked"], url)):
+            for name in ("hero.jpg", "rear.jpg", "side.jpg", "interior.jpg", "Rear view", "Side view", "Interior view"):
+                self.assertEqual(output.count(name), 1)
+            self.assertEqual(output.count("Photo credit"), 3)
+            self.assertNotIn("other.jpg", output)
+            self.assertLess(output.index("The opening paragraph"), output.index("rear.jpg"))
+            self.assertLess(output.index("rear.jpg"), output.index("side.jpg"))
+            self.assertLess(output.index("side.jpg"), output.index("The closing paragraph"))
+            self.assertLess(output.index("The closing paragraph"), output.index("interior.jpg"))
+
+    def test_ars_gallery_with_unrecognized_content_is_not_flattened(self):
+        soup = p.BeautifulSoup(
+            '<article><div class="post-content"><div class="ars-lightbox">'
+            '<div class="ars-lightbox-item"><a href="/full.jpg">'
+            '<img class="ars-gallery-image" src="https://example.org/photo.jpg" aria-labelledby="caption-a"></a>'
+            '<div class="pswp-caption-content" id="caption-a">Caption</div></div>'
+            '<p>Unidentified prose</p></div></div></article>', "html.parser")
+        original = str(soup)
+        p.normalize_ars_galleries(soup.article)
+        self.assertEqual(str(soup), original)
+
     def test_non_zoomable_header_photo(self):
         raw = ('<main><article><header><div><img class="intro-image" src="/hero.png"></div>'
                '<div class="caption-content">Credit: Example</div></header>'
