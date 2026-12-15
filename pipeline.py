@@ -2012,6 +2012,11 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
                 seen.add(link["href"])
             module.replace_with(paragraph)
     # Remove common interactive and visually hidden elements before extraction.
+    if base_url and urlsplit(base_url).hostname in ("tomshardware.com", "www.tomshardware.com"):
+        # Future's news template puts this accessibility marker on visible
+        # story paragraphs. Limit the exception to direct article-body prose.
+        for paragraph in soup.select("article.news-article #article-body > p.kiosq-b[aria-hidden=true]"):
+            del paragraph["aria-hidden"]
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()
     structured = structured_table_document(soup, base_url)
