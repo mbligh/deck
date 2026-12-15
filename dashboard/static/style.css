@@ -57,6 +57,13 @@ a { color: #86b9eb; }
 .source-menu { position: fixed; z-index: 10; min-width: 145px; max-height: 90vh; overflow: auto; padding: 5px; background: #202328; border: 1px solid var(--edge); box-shadow: 0 4px 14px #0008; }
 .source-menu button { display: block; width: 100%; padding: 5px 9px; }
 .source-menu .meta { padding: 4px 9px; }
+.source-submenu { z-index: 11; max-width: calc(100vw - 8px); }
+.source-menu .submenu-trigger[aria-expanded="true"] { background: #30363e; }
+.rss-url-dialog { color: #e0e4e9; background: #202328; border: 1px solid var(--edge); width: min(650px, 90vw); padding: 16px; }
+.rss-url-dialog::backdrop { background: #0009; }
+.rss-url-dialog h2 { font-size: 16px; margin: 0 0 10px; }
+.rss-url-dialog textarea { display: block; width: 100%; font: 13px/1.5 monospace; color: inherit; background: #151719; border: 1px solid var(--edge); margin-bottom: 10px; padding: 8px; resize: vertical; }
+.rss-url-dialog button { padding: 5px 12px; border: 1px solid var(--edge); }
 
 .source-toolbar { display: flex; align-items: center; justify-content: space-between; }
 .opml-menu, .view-menu { position: relative; }

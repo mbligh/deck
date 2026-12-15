@@ -71,6 +71,7 @@ function totalCountTitle(data) {
 }
 function applyCounts(data) {
     lastCounts = data;
+    if (Array.isArray(data.rss_sources)) rssSources = new Set(data.rss_sources);
     const counts = new Map(data.groups.flatMap(g => g.sources.map(s => [s.id, viewCount(s)])));
     for (const b of sources.querySelectorAll('.source')) {
         const count = b.querySelector('.count');
@@ -221,8 +222,56 @@ async function markSourcesRead(names) {
     if (refreshDetail) await loadDetail(selectedItem.articleId, false);
 }
 
-let sections = [], sourceMenu;
-function closeSourceMenu() { sourceMenu?.remove(); sourceMenu = null; }
+let sections = [], rssSources = new Set(), sourceMenu, sourceSubmenu, sourceSubmenuTrigger;
+function closeSourceSubmenu() {
+    sourceSubmenu?.remove();
+    sourceSubmenu = null;
+    sourceSubmenuTrigger?.setAttribute("aria-expanded", "false");
+    sourceSubmenuTrigger = null;
+}
+function closeSourceMenu() {
+    closeSourceSubmenu();
+    sourceMenu?.remove();
+    sourceMenu = null;
+}
+function openSourceSubmenu(trigger, options, focus = false) {
+    if (sourceSubmenuTrigger === trigger) {
+        if (focus) sourceSubmenu.querySelector("button")?.focus();
+        return;
+    }
+    closeSourceSubmenu();
+    sourceSubmenu = options;
+    sourceSubmenuTrigger = trigger;
+    trigger.setAttribute("aria-expanded", "true");
+    document.body.append(options);
+    const rect = trigger.getBoundingClientRect();
+    const right = rect.right - 1;
+    const left = right + options.offsetWidth <= innerWidth ? right : rect.left - options.offsetWidth + 1;
+    options.style.left = Math.max(0, Math.min(left, innerWidth - options.offsetWidth)) + "px";
+    options.style.top = Math.max(0, Math.min(rect.top, innerHeight - options.offsetHeight)) + "px";
+    if (focus) options.querySelector("button")?.focus();
+}
+async function showSourceRSS(id) {
+    closeSourceMenu();
+    try {
+        const data = await api("/api/source-rss?id=" + encodeURIComponent(id));
+        const dialog = element("dialog", null, "rss-url-dialog");
+        dialog.append(element("h2", data.name + " — RSS source URL" + (data.urls.length === 1 ? "" : "s")));
+        const urls = element("textarea");
+        urls.readOnly = true;
+        urls.rows = Math.min(8, Math.max(2, data.urls.length));
+        urls.value = data.urls.join("\n");
+        urls.setAttribute("aria-label", "Configured RSS source URLs");
+        const close = element("button", "Close");
+        close.onclick = () => dialog.close();
+        dialog.addEventListener("close", () => dialog.remove(), {once: true});
+        dialog.append(urls, close);
+        document.body.append(dialog);
+        dialog.showModal();
+        urls.focus();
+        urls.select();
+    } catch (err) { window.alert(err.message); }
+}
 document.addEventListener('click', closeSourceMenu);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSourceMenu(); });
 function showSourceMenu(e, id, currentSection, folderNames = null, folderName = null) {
@@ -253,19 +302,53 @@ function showSourceMenu(e, id, currentSection, folderNames = null, folderName = 
     };
     menu.append(rename);
     if (!folderNames) {
-    menu.append(element('div', 'Move to section', 'meta'));
-    for (const section of sections.filter(s => s !== currentSection)) {
-        const b = element('button', section);
-        b.onclick = () => change('move', section);
-        menu.append(b);
-    }
-    const create = element('button', 'New section…');
-    create.onclick = () => { const name = window.prompt('Section name:'); if (name?.trim()) change('move', name.trim()); };
-    menu.append(create);
+        const move = element("button", "Move to section ›", "submenu-trigger");
+        move.setAttribute("aria-haspopup", "true");
+        move.setAttribute("aria-expanded", "false");
+        const submenu = element("div", null, "source-menu source-submenu");
+        for (const section of sections.filter(s => s !== currentSection)) {
+            const b = element("button", section);
+            b.onclick = () => change("move", section);
+            submenu.append(b);
+        }
+        const create = element("button", "New section…");
+        create.onclick = () => {
+            const name = window.prompt("Section name:");
+            if (name?.trim()) return change("move", name.trim());
+        };
+        submenu.append(create);
+        move.onmouseenter = () => openSourceSubmenu(move, submenu);
+        move.onclick = e => {
+            e.stopPropagation();
+            openSourceSubmenu(move, submenu, e.detail === 0);
+        };
+        move.onkeydown = e => {
+            if (e.key === "ArrowRight") {
+                e.preventDefault();
+                e.stopPropagation();
+                openSourceSubmenu(move, submenu, true);
+            }
+        };
+        submenu.onkeydown = e => {
+            if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                e.stopPropagation();
+                closeSourceSubmenu();
+                move.focus();
+            }
+        };
+        menu.append(move);
+        if (rssSources.has(id)) {
+            const rss = element("button", "Show RSS URL…");
+            rss.onclick = () => showSourceRSS(id);
+            rss.onmouseenter = closeSourceSubmenu;
+            menu.append(rss);
+        }
     }
     const del = element('button', folderNames ? 'Delete folder' : 'Delete feed');
     del.onclick = () => { if (window.confirm(folderNames ? 'Delete folder ' + label + ' and all its feeds? Downloaded articles will be kept.' : 'Remove subscription to ' + label + '? Downloaded articles will be kept.')) change(folderNames ? 'delete-folder' : 'delete'); };
     menu.append(del);
+    mark.onmouseenter = rename.onmouseenter = del.onmouseenter = closeSourceSubmenu;
     document.body.append(menu);
     menu.style.left = Math.max(0, Math.min(e.clientX, innerWidth - menu.offsetWidth)) + 'px';
     menu.style.top = Math.max(0, Math.min(e.clientY, innerHeight - menu.offsetHeight)) + 'px';
@@ -574,6 +657,7 @@ async function loadSources(selectName = null, reload = false) {
         const data = await api("/api/sources");
         refreshGeneration++;
         sections = data.sections;
+        rssSources = new Set(data.rss_sources || []);
         sourceLabels = new Map(Object.entries(data.source_names).map(([id, name]) => [Number(id), name]));
         lastCounts = data;
         const all = sourceButton("All articles", viewTotal(data), []);
@@ -980,7 +1064,7 @@ document.addEventListener("keydown", async e => {
     const archive = e.key === "Backspace" || e.key === "Delete";
     if (!archive && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
-        e.target.closest("dialog, input, textarea, select, [contenteditable=true]")) return;
+        e.target.closest("dialog, .source-menu, input, textarea, select, [contenteditable=true]")) return;
     e.preventDefault();
     if (loadingList || crossingFeed) return;
     if (archive) {

@@ -232,7 +232,9 @@ class DashboardData:
                 "groups": order,
                 "archived": archived, "overlap": overlap,
                 "sections": [g["name"] for g in order],
-                "source_names": catalog.source_names(self.db)}
+                "source_names": catalog.source_names(self.db),
+                "rss_sources": [source.id for source in configured
+                                if isinstance(source, deck.SourceRSS) and source.urls]}
 
     def change_source(self, identifier, action, section=None, new_name=None):
         if type(identifier) is not int or identifier < 1:
@@ -274,6 +276,14 @@ class DashboardData:
             if not found:
                 raise ValueError("Source not found")
         return {"id": identifier}
+
+    def source_rss(self, identifier):
+        """Return configured RSS/Atom URLs only for a single active RSS source."""
+        row = self.db.subscriptions.find_one({"_id": identifier, "format": "RSS"},
+                                             {"name": 1, "urls": 1})
+        if not row or not row.get("urls"):
+            return None
+        return {"name": row["name"], "urls": row["urls"]}
 
     def export_opml(self):
         root = ET.Element("opml", version="2.0")
@@ -557,6 +567,10 @@ def make_handler(data):
                     return self.respond(200, (STATIC / filename).read_bytes(), mime)
                 if url.path == "/api/opml":
                     return self.respond(200, data.export_opml(), "text/x-opml", filename="deck.opml")
+                if url.path == "/api/source-rss":
+                    identifier = int(parse_qs(url.query).get("id", ["0"])[0])
+                    result = data.source_rss(identifier)
+                    return self.json(200, result) if result is not None else self.json(404, {"error": "RSS source not found"})
                 if url.path == "/api/source-health":
                     return self.json(200, health.report(data.db))
                 if url.path == "/api/sources":

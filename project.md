@@ -396,7 +396,12 @@ JSON POSTs, with bounded request size.
   imports. Export groups active RSS URLs by current folder/name, omitting
   non-RSS sources. DTD/entity declarations are forbidden.
 - Right-click menus support rename, delete and mark all read on folders and
-  sources, plus move on sources. Right-click mark all read acts immediately
+  sources. Source moves go in a viewport-clamped Move to section flyout with
+  every other section and New section. RSS/Atom subscriptions also offer Show RSS
+  URL, which fetches the current configured URLs by stable source ID and displays
+  all of them in a selected read-only text area; non-RSS feeds hide this action.
+  Only RSS source IDs, not URLs, are included in periodic sidebar metadata.
+  Right-click mark all read acts immediately
   without confirmation. Deletion preserves articles and is refused
   while a relevant background import is running.
 
@@ -411,6 +416,7 @@ Main API routes:
 | POST /api/discover | Search/direct discovery of available feeds |
 | POST /api/sources; GET /api/source-job?id=17 | Add a subscription and poll background import |
 | POST /api/source-action | Rename, move or delete source/folder by numeric ID |
+| GET /api/source-rss?id=17 | Configured RSS/Atom URLs and current name for one active RSS source; 404 otherwise |
 | GET/POST /api/opml | Export/import OPML |
 | POST /api/bookmark | Set per-user bookmark state with article id and bookmarked boolean; returns updated counts |
 | POST /api/read | Mark article read/unread (returns state_change delta) or mark selected sources/all read (returns full counts) |

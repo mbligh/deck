@@ -36,6 +36,23 @@ class DashboardTest(unittest.TestCase):
         self.assertNotIn("raw_html", row)
         self.assertNotIn("cooked", row)
 
+    def test_source_rss_urls_only_for_active_rss_sources(self):
+        urls = ["https://bbc.example/rss?token=example&format=xml",
+                "https://bbc.example/another.xml"]
+        self.db.subscriptions.update_one({"_id": 1}, {"$set": {"urls": urls}})
+        nonrss = catalog.insert_source(self.db, "Non-RSS", ["https://example.org/rugby"],
+                                       "News", format="Rugby")
+        self.assertEqual(self.data.source_rss(1), {"name": "BBC", "urls": urls})
+        self.assertIsNone(self.data.source_rss(nonrss))
+        self.assertIsNone(self.data.source_rss(999))
+        counts = self.data.sources()
+        self.assertEqual(set(counts["rss_sources"]), {1, 2})
+        self.assertNotIn(urls[0], json.dumps(counts))
+        self.data.change_source(1, "rename", new_name="BBC News")
+        self.assertEqual(self.data.source_rss(1), {"name": "BBC News", "urls": urls})
+        self.data.change_source(1, "delete")
+        self.assertIsNone(self.data.source_rss(1))
+
     def test_sidebar_count_breakdown(self):
         # One article is shared by two active feeds; another belongs only
         # to a removed subscription. A shared active/retired article is
@@ -408,6 +425,14 @@ class DashboardTest(unittest.TestCase):
                     groups = json.load(response)["groups"]
                     self.assertIn({"id": 1, "name": "BBC News", "count": 1, "all_count": 1, "bookmark_count": 0, "unarchived_count": 1},
                                   next(g["sources"] for g in groups if g["name"] == "World"))
+                with urlopen(base + "/api/source-rss?id=1") as response:
+                    self.assertEqual(json.load(response), {"name": "BBC News", "urls": ["https://bbc.example/rss"]})
+                with self.assertRaises(HTTPError) as missing:
+                    urlopen(base + "/api/source-rss?id=999")
+                self.assertEqual(missing.exception.code, 404)
+                with self.assertRaises(HTTPError) as invalid:
+                    urlopen(base + "/api/source-rss?id=invalid")
+                self.assertEqual(invalid.exception.code, 400)
                 with urlopen(base + "/api/opml") as response:
                     self.assertIn("attachment", response.headers["Content-Disposition"])
                     self.assertIn(b"xmlUrl", response.read())
