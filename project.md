@@ -231,6 +231,8 @@ articles are unchanged until explicitly reparsed.
 
 - Remove navigation, footer, aside, interactive and aria-hidden/visually-hidden
   elements, scripts, styles, noscript and iframe before extraction.
+  Remove explicitly marked Google ad containers with a direct adunit child
+  before either extractor runs; retain ordinary prose mentioning advertising.
 - Resolve relative URLs and srcset candidates against the final HTTP URL or
   valid document base; restore lazy images using data-src/data-lazy-src/
   data-original without replacing real src values. When src is missing or

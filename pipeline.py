@@ -1938,6 +1938,11 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     soup = BeautifulSoup(raw, "lxml")
     metadata_lead = metadata_lead_image(soup, base_url)
     normalize_chart_embeds(soup, base_url)
+    # Remove explicitly marked Google ad slots, including their visible labels.
+    # Both class tokens must be present in the expected container/child shape;
+    # never remove article text merely because it mentions advertising.
+    for node in soup.select("div.google-ad:has(> .adunit)"):
+        node.decompose()
     # Remove common interactive and visually hidden elements before extraction.
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()

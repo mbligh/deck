@@ -798,6 +798,36 @@ class MetadataLeadImageTests(unittest.TestCase):
         self.assertNotIn("<img", self.extract(self.page(), "<p>Short teaser.</p>")["cooked"])
 
 
+class AdSlotTests(unittest.TestCase):
+    def test_explicit_ad_slots_removed_without_filtering_article_text(self):
+        from bs4 import BeautifulSoup
+        prose = "Substantial reporting about a migration toolkit and its technical details. " * 5
+        ending = "The article continues with a discussion of compatibility and operational choices. " * 5
+        slot = '<div class="column google-ad widthFull"><span class="ad-label">REG AD</span><div class="adunit" id="slot"></div></div>'
+        raw = f"""<main><article><h1>Article headline</h1>
+            <div class="bodytext"><p>{prose}</p>{slot}
+            <p>The term REG AD appears in this legitimate reporting. <a href="/reference">Reference</a>.</p>
+            <p>Advertising analysis remains article content.</p>
+            {slot}<p>{ending}</p></div></article></main>"""
+        for parser in ("readability", "trafilatura"):
+            with self.subTest(parser=parser):
+                result = p.parse_html(raw, parser=parser, base_url="https://example.org/story")
+                self.assertEqual(result["cooked"].count("REG AD"), 1)
+                self.assertEqual(result["markdown"].count("REG AD"), 1)
+                self.assertNotIn("ad-label", result["cooked"])
+                self.assertIn("Advertising analysis remains article content.", result["cooked"])
+                self.assertIn("https://example.org/reference", result["cooked"])
+                self.assertIn(prose.strip(), result["cooked"])
+                self.assertIn(ending.strip(), result["cooked"])
+        # Class tokens by themselves or quoted literal labels do not authorize
+        # the preprocessing pass to remove content.
+        with patch.object(p, "extract_readability", return_value="<p>Valid article.</p>") as extract:
+            p.parse_html(raw.replace('<p>Advertising analysis', '<div class="google-ad"><p>Advertising analysis').replace('remains article content.</p>', 'remains article content.</p></div>'),
+                         parser="readability", base_url="https://example.org/story")
+            prepared = BeautifulSoup(extract.call_args.args[0], "html.parser")
+            self.assertIsNotNone(prepared.select_one("div.google-ad"))
+            self.assertIsNone(prepared.select_one(".adunit"))
+
 class ChartEmbedTests(unittest.TestCase):
     url = "https://example.org/news"
     chart_url = "https://datawrapper.dwcdn.net/Ab123/7/"
