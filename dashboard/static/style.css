@@ -105,3 +105,30 @@ a { color: #86b9eb; }
 
 .health-delete { margin-top: 4px; padding: 2px 7px; border: 1px solid var(--edge); color: #e6a5a5; }
 .health-delete:disabled { opacity: .5; cursor: default; }
+
+.article-export { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; }
+.export-button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid var(--edge); color: #a6c9e8; }
+.export-button svg { width: 15px; height: 15px; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+.export-button:disabled { cursor: wait; opacity: .6; }
+.pdf-paper { color: inherit; background: #242930; font: inherit; border: 1px solid var(--edge); padding: 3px; }
+
+@page { size: auto; margin: 15mm; }
+@media print {
+    :root { color-scheme: light; background: white; color: #111; --edge: #bbb; --muted: #555; font: 11pt/1.4 system-ui, sans-serif; }
+    html, body, #deck, #reader { background: white !important; color: #111 !important; display: block; width: auto; height: auto; min-height: 0; overflow: visible; }
+    #sources, #articles, .split, dialog, .source-menu, .article-export, .reader-inner button { display: none !important; }
+    .reader-inner { padding: 0; }
+    .reader-inner > h1 { color: #111; font-size: 19pt; }
+    .reader-inner > .meta, .content figcaption { color: #444; font-size: 9pt; }
+    .content { font: 11pt/1.45 system-ui, sans-serif; }
+    .content h1 { font-size: 17pt; }
+    .content h2 { font-size: 15pt; }
+    .content h3 { font-size: 13pt; }
+    .content h1, .content h2, .content h3, .content h4, .content h5, .content h6 { break-after: avoid; }
+    .content img { max-width: 100%; max-height: 8in; width: auto; height: auto; object-fit: contain; break-inside: avoid; }
+    .content figure { break-inside: avoid; }
+    .content pre { background: #f5f5f5; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .content table { display: table; overflow: visible; max-width: 100%; }
+    .content td, .content th { overflow-wrap: anywhere; }
+    .content a, .reader-inner a { color: #174a76; }
+}

@@ -364,6 +364,19 @@ JSON POSTs, with bounded request size.
   Archive is one-way on the keyboard; the reader has an Unarchive action
   to restore it. Repeated keydown events do not archive successive articles.
   Keyboard shortcuts do not intercept editing fields or dialogs.
+- Article header Print uses the browser's print dialog and print stylesheet:
+  white background, dark text, article-only layout and native paper selection
+  (CSS page size auto). Save downloads a PDF with the same print stylesheet
+  via headless Debian chromium on the server. PDF paper size defaults from
+  browser locale (Letter for US/Canada/Mexico/Philippines, A4 otherwise);
+  an Auto/Letter/A4 selector persists locally in the browser and applies to
+  Save only. The PDF renderer receives only sanitized article HTML, embeds
+  bounded raster images fetched from DNS-pinned public addresses (no private
+  or redirected-unvalidated destinations), and leaves unavailable-image links.
+  The headless browser gets a temporary isolated profile, no publisher
+  scripts or remote resources, and bounded generation time; at most two
+  PDF exports run simultaneously. Install chromium and curl on the dashboard
+  host to enable direct PDF saving; native Print works without them.
 - Plus button accepts RSS/Atom URL, website URL or publication keyword.
   Discovery validates direct feeds, HTML autodiscovery/feed links, common
   feed paths, then Feedsearch and Feedly search as fallbacks; keyword searches
@@ -401,6 +414,7 @@ Main API routes:
 | GET/POST /api/opml | Export/import OPML |
 | POST /api/bookmark | Set per-user bookmark state with article id and bookmarked boolean; returns updated counts |
 | POST /api/read | Mark article read/unread (returns state_change delta) or mark selected sources/all read (returns full counts) |
+| POST /api/pdf | Same-origin article PDF download with article id and paper Letter/A4; no read/archive changes |
 | POST /api/archive | Set per-user archive state with article id and archived boolean; returns state_change delta |
 
 ### Read and archive tracking

@@ -803,6 +803,76 @@ function checkArticleImages(content) {
         if (image.complete && image.naturalWidth === 0) imageUnavailable(image);
     }
 }
+function defaultPDFPaper(language = typeof navigator === "undefined" ? "" : navigator.language) {
+    // Browsers expose locale but not the selected printer/default paper.
+    try {
+        const region = new Intl.Locale(language).maximize().region;
+        return ["US", "CA", "MX", "PH"].includes(region) ? "Letter" : "A4";
+    } catch (_) { return "A4"; }
+}
+function exportControls(article) {
+    const toolbar = element("div", null, "article-export");
+    const print = element("button", "Print", "export-button");
+    print.type = "button";
+    print.title = "Print article";
+    print.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6M6 18H3V9h18v9h-3M6 14h12v7H6z"/><path d="M17 11h1"/></svg> Print';
+    print.onclick = async () => {
+        // Native print dialog owns the printer and its paper-size preference.
+        // Give formerly lazy images a chance to load before opening it.
+        const images = Array.from(reader.querySelectorAll(".content img"));
+        for (const image of images) image.loading = "eager";
+        print.disabled = true;
+        try {
+            if (images.length) await Promise.race([
+                Promise.allSettled(images.map(image => image.decode?.())),
+                new Promise(resolve => setTimeout(resolve, 5000))
+            ]);
+            if (reader.contains(toolbar)) window.print();
+        } finally { print.disabled = false; }
+    };
+    const save = element("button", "Save", "export-button");
+    save.type = "button";
+    save.title = "Save article as PDF";
+    save.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg> Save';
+    const paper = element("select", null, "pdf-paper");
+    paper.setAttribute("aria-label", "PDF paper size");
+    paper.title = "PDF paper size (Print uses the browser print dialog)";
+    const automatic = defaultPDFPaper();
+    for (const [value, label] of [["auto", "Auto (" + automatic + ")"], ["Letter", "Letter"], ["A4", "A4"]]) {
+        const option = element("option", label);
+        option.value = value;
+        paper.append(option);
+    }
+    let preference = "auto";
+    try { preference = localStorage.getItem("deck-pdf-paper") || "auto"; } catch (_) {}
+    paper.value = ["auto", "Letter", "A4"].includes(preference) ? preference : "auto";
+    paper.onchange = () => { try { localStorage.setItem("deck-pdf-paper", paper.value); } catch (_) {} };
+    save.onclick = async () => {
+        save.disabled = true;
+        try {
+            const response = await fetch("/api/pdf", {method:"POST",
+                headers:{"Content-Type":"application/json"},
+                body:JSON.stringify({id:article.id, paper:paper.value === "auto" ? automatic : paper.value})});
+            if (!response.ok) {
+                const result = await response.json();
+                throw new Error(result.error || "HTTP " + response.status);
+            }
+            const blob = await response.blob();
+            const url = URL.createObjectURL(blob);
+            const link = element("a");
+            link.href = url;
+            link.download = (article.title.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0,120).trim() || "Article") + ".pdf";
+            document.body.append(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 30000);
+        } catch (err) { window.alert("Cannot save PDF: " + err.message); }
+        finally { save.disabled = false; }
+    };
+    toolbar.append(print, save, paper);
+    return toolbar;
+}
+
 async function loadDetail(id, mark = false) {
     const version = ++detailVersion;
     readerArchive = null;
@@ -850,7 +920,7 @@ async function loadDetail(id, mark = false) {
         readerBookmark = bookmarkButton(id, rowBookmark && rowBookmark.bookmarked !== previousBookmark
             ? rowBookmark.bookmarked : a.bookmarked);
         meta.append(document.createTextNode(" · "), readerBookmark, document.createTextNode(" · "), toggle, document.createTextNode(" · "), readerArchive);
-        page.append(meta);
+        page.append(meta, exportControls(a));
         const content = element("div", null, "content");
         observeArticleImages(content);
         if (a.html) content.innerHTML = a.html; // Server reconstructs allowlisted HTML.

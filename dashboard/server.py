@@ -21,6 +21,7 @@ import pipeline
 import health
 from dashboard.read_state import ReadState, USER
 from dashboard.discovery import discover
+from dashboard.pdf_export import PAPER, PDFError, pdf_filename, render_pdf
 
 STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
@@ -110,6 +111,7 @@ class DashboardData:
         self.jobs = {}
         self.job_lock = threading.Lock()
         self.read_lock = threading.RLock()
+        self.pdf_slots = threading.BoundedSemaphore(2)
         self.sequence_cache = {}
         self.read_state = ReadState(db, user)
         self.archive_state = ReadState(db, user, collection="archive_state")
@@ -484,7 +486,7 @@ def make_handler(data):
     class Handler(BaseHTTPRequestHandler):
         def respond(self, status, body, mime="application/json", filename=None):
             self.send_response(status)
-            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Type", mime if mime == "application/pdf" else mime + "; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             if filename:
                 self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
@@ -499,7 +501,7 @@ def make_handler(data):
             self.respond(status, json.dumps(value, ensure_ascii=False).encode())
 
         def do_POST(self):
-            if self.path not in ("/api/sources", "/api/source-action", "/api/opml", "/api/read", "/api/bookmark", "/api/archive", "/api/discover"):
+            if self.path not in ("/api/sources", "/api/source-action", "/api/opml", "/api/read", "/api/bookmark", "/api/archive", "/api/discover", "/api/pdf"):
                 return self.json(404, {"error": "Not found"})
             # JSON-only same-origin requests; reject cross-site browser writes.
             if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
@@ -513,6 +515,22 @@ def make_handler(data):
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError("Invalid request")
+                if self.path == "/api/pdf":
+                    identifier, paper = body.get("id"), body.get("paper")
+                    if not isinstance(identifier, str) or not isinstance(paper, str) or paper not in PAPER:
+                        raise ValueError("Invalid PDF request")
+                    if not data.pdf_slots.acquire(blocking=False):
+                        return self.json(503, {"error": "PDF exporter busy; try again shortly"})
+                    try:
+                        article = data.detail(identifier)
+                        if article is None:
+                            return self.json(404, {"error": "Article not found"})
+                        pdf = render_pdf(article, paper)
+                        return self.respond(200, pdf, "application/pdf", filename=pdf_filename(article["title"]))
+                    except PDFError as exc:
+                        return self.json(503, {"error": str(exc)})
+                    finally:
+                        data.pdf_slots.release()
                 if self.path == "/api/discover":
                     return self.json(200, discover(body.get("query")))
                 if self.path == "/api/read":

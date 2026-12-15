@@ -435,3 +435,14 @@ test("confirmed state deltas update cached sidebar counts and shared memberships
     assert.equal(context.initialCounts.total_all,3);
     assert.equal(context.initialCounts.overlap.unarchived_count,1);
 });
+
+test("PDF defaults use the browser locale, and export controls offer override", () => {
+    const {context} = setup();
+    assert.equal(vm.runInContext('defaultPDFPaper("en-US")',context),"Letter");
+    assert.equal(vm.runInContext('defaultPDFPaper("en-GB")',context),"A4");
+    assert.equal(vm.runInContext('defaultPDFPaper("fr-FR")',context),"A4");
+    const toolbar = vm.runInContext('exportControls({id:"1",title:"Example"})',context);
+    assert.equal(toolbar.children[0].textContent,"Print");
+    assert.equal(toolbar.children[1].textContent,"Save");
+    assert.deepEqual(toolbar.children[2].children.map(option=>option.value),["auto","Letter","A4"]);
+});
