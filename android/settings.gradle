@@ -1,8 +1,11 @@
 pluginManagement {
     repositories {
         google()
-        mavenCentral()
-        gradlePluginPortal()
+        // GitHub-hosted runners can be throttled by Maven Central's primary CDN.
+        mavenCentral {
+            if (System.getenv('GITHUB_ACTIONS') == 'true')
+                url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+        }
     }
 }
 
@@ -10,7 +13,11 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
-        mavenCentral()
+        // GitHub-hosted runners can be throttled by Maven Central's primary CDN.
+        mavenCentral {
+            if (System.getenv('GITHUB_ACTIONS') == 'true')
+                url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+        }
     }
 }
 
