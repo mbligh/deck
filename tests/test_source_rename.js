@@ -45,7 +45,7 @@ function setup() {
     });
     const js = fs.readFileSync(path.join(__dirname, "../dashboard/static/app.js"), "utf8");
     vm.runInContext(js.replace(/\bloadSources\(\);\s*$/, ""), context);
-    vm.runInContext('loadSources = async (...args) => reloads.push(args); sourceLabels.set(1, "BBC News"); markSourcesRead = async names => marks.push(Array.from(names)); archiveSection = async id => archives.push(id);', context);
+    vm.runInContext('loadSources = async (...args) => reloads.push(args); sourceLabels.set(1, "BBC News"); markSourcesRead = async names => marks.push(Array.from(names)); archiveAll = async (id, folder) => archives.push([id, folder]);', context);
     function open(folder, action = "Rename…") {
         vm.runInContext('showSourceMenu({preventDefault(){}, clientX: 20, clientY: 20}, ' +
             (folder ? '3, null, [1, 2], "News"' : '1, "News"') + ')', context);
@@ -74,14 +74,14 @@ test("folder rename posts folder action; cancelling changes nothing", async () =
     assert.equal(ui.requests.length, 1);
 });
 
-test("right-click archives sections and marks individual feeds read without confirmation", async () => {
+test("right-click archives both sections and individual feeds without confirmation", async () => {
     const ui = setup();
-    await ui.open(false, "Mark all read").onclick();
+    assert.equal(ui.open(false, "Mark all read"), undefined);
     assert.equal(ui.open(true, "Mark all read"), undefined);
-    assert.equal(ui.open(false, "Archive all"), undefined);
+    await ui.open(false, "Archive all").onclick();
     await ui.open(true, "Archive all").onclick();
-    assert.deepEqual(ui.marks.map(names => Array.from(names)), [[1]]);
-    assert.deepEqual(ui.archives, [3]);
+    assert.deepEqual(ui.marks, []);
+    assert.deepEqual(ui.archives.map(args => Array.from(args)), [[1, false], [3, true]]);
     assert.deepEqual(ui.confirms, []);
     await ui.open(false, "Delete feed").onclick();
     await ui.open(true, "Delete folder").onclick();

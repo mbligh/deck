@@ -65,11 +65,11 @@ function setup({realDetail = false} = {}) {
             return {articles:matching.slice(start,start+2),more:matching.length>start+2};
         };
         if (!realDetail) loadDetail = async (id, mark) => {detailCalls.push([id,mark]);};
-        writeState = async (path, {id, bookmarked, archived, action, folder_id}) => {
+        writeState = async (path, {id, bookmarked, archived, action, folder_id, source_id}) => {
             if (path === "/api/archive") {
                 if (action === "all") {
-                    archiveCalls.push([action, folder_id]);
-                    for (const a of data) if (a.sources.includes(1)) a.archived = true;
+                    archiveCalls.push([action, folder_id ?? null, source_id ?? null]);
+                    for (const a of data) if (a.sources.includes(source_id ?? 1)) a.archived = true;
                 } else {
                     archiveCalls.push([id, archived]);
                     data.find(a => a.id === id).archived = archived;
@@ -188,14 +188,24 @@ test("section archive reloads from the first page without marking articles read"
     data[0].read = true;
     data[1].bookmarked = true;
     await context.loadList();
-    await context.archiveSection(9);
-    assert.deepEqual(context.archiveCalls.map(x=>Array.from(x)), [["all",9]]);
+    await context.archiveAll(9, true);
+    assert.deepEqual(context.archiveCalls.map(x=>Array.from(x)), [["all",9,null]]);
     assert.deepEqual(rows().map(r=>r.articleId), ["3","4"]);
     assert.deepEqual(data.map(a=>Boolean(a.archived)), [true,true,false,false]);
     assert.deepEqual(data.map(a=>a.read), [true,false,false,false]);
     assert.equal(data[1].bookmarked,true);
     assert.equal(context.readCalls.length,0);
     assert.equal(context.requests.at(-1),0);
+});
+
+test("feed archive sends source ID, not folder ID, and preserves read flags", async () => {
+    const {context, data, rows} = setup();
+    await context.loadList();
+    await context.archiveAll(1, false);
+    assert.deepEqual(context.archiveCalls.map(x=>Array.from(x)), [["all",null,1]]);
+    assert.deepEqual(rows().map(r=>r.articleId), ["3","4"]);
+    assert.deepEqual(data.map(a=>a.read), [false,false,false,false]);
+    assert.deepEqual(data.map(a=>Boolean(a.archived)), [true,true,false,false]);
 });
 
 test("All and Bookmarked keep archived rows; archive can be undone without changing read state", async () => {

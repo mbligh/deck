@@ -222,9 +222,9 @@ async function markSourcesRead(names) {
     if (refreshDetail) await loadDetail(selectedItem.articleId, false);
 }
 
-async function archiveSection(folderId) {
+async function archiveAll(id, folder) {
     const version = listVersion;
-    await writeState("/api/archive", {action: "all", folder_id: folderId});
+    await writeState("/api/archive", {action: "all", [folder ? "folder_id" : "source_id"]: id});
     // Reload the authoritative prefix: affected rows may also be shared with
     // other sources, and the old pagination offset is no longer valid.
     if (version === listVersion) await loadList();
@@ -297,13 +297,10 @@ function showSourceMenu(e, id, currentSection, folderNames = null, folderName = 
             await loadSources(null, true);
         } catch (err) { window.alert(err.message); }
     }
-    const mark = element("button", folderNames ? "Archive all" : "Mark all read");
+    const mark = element("button", "Archive all");
     mark.onclick = async () => {
         closeSourceMenu();
-        try {
-            if (folderNames) await archiveSection(id);
-            else await markSourcesRead([id]);
-        } catch (_) {}
+        try { await archiveAll(id, Boolean(folderNames)); } catch (_) {}
     };
     if (!folderNames || folderNames.length) menu.append(mark);
     const rename = element("button", "Rename…");

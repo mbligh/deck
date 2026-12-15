@@ -194,6 +194,30 @@ class DashboardTest(unittest.TestCase):
         self.data.change_archive({"id": str(news), "archived": False})
         self.assertFalse(self.data.detail(str(news))["archived"])
 
+    def test_archive_feed_does_not_archive_other_feeds_in_same_section(self):
+        extra = catalog.insert_source(self.db, "Other news", ["https://another.example/rss"], "News", format="RSS")
+        sibling = self.db.articles.insert_one({"title": "Other feed", "sources": [extra],
+            "download": {"status": "succeeded"}}).inserted_id
+        outside = self.db.articles.insert_one({"title": "Technology only", "sources": [2],
+            "download": {"status": "succeeded"}}).inserted_id
+        self.data.change_bookmark({"id": str(self.id), "bookmarked": True})
+        self.data.sources()
+        before = list(self.db.read_state.find())
+        counts = self.data.change_archive({"action": "all", "source_id": 1})
+        self.assertEqual(counts["total_unarchived"], 2)
+        self.assertTrue(self.data.detail(str(self.id))["archived"])
+        self.assertFalse(self.data.detail(str(self.id))["read"])
+        self.assertTrue(self.data.detail(str(self.id))["bookmarked"])
+        self.assertFalse(self.data.detail(str(sibling))["archived"])
+        self.assertFalse(self.data.detail(str(outside))["archived"])
+        self.assertEqual(list(self.db.read_state.find()), before)
+        self.assertEqual({r["id"] for r in self.data.list([], 0)["articles"]}, {str(sibling), str(outside)})
+        for body in ({"action": "all"}, {"action": "all", "folder_id": self.news, "source_id": 1},
+                     *({"action": "all", "source_id": value} for value in (None, True, "1", 0, 999))):
+            with self.assertRaises(ValueError):
+                self.data.change_archive(body)
+        self.assertEqual(self.data.sources(), counts)
+
     def test_archive_empty_or_invalid_section_never_archives_all(self):
         empty = catalog.folder_id(self.db, "Empty")
         counts = self.data.sources()

@@ -408,14 +408,14 @@ JSON POSTs, with bounded request size.
   imports. Export groups active RSS URLs by current folder/name, omitting
   non-RSS sources. DTD/entity declarations are forbidden.
 - Right-click menus support rename and delete on folders and sources;
-  folders offer Archive all, and individual sources retain Mark all read.
+  both offer Archive all.
   Source moves go in a viewport-clamped Move to section flyout with
   every other section and New section. RSS/Atom subscriptions also offer Show RSS
   URL, which fetches the current configured URLs by stable source ID and displays
   all of them in a selected read-only text area; non-RSS feeds hide this action.
   Only RSS source IDs, not URLs, are included in periodic sidebar metadata.
-  Both right-click bulk actions act immediately without confirmation. Archive all
-  archives currently downloaded articles from the section’s current subscriptions,
+  Right-click Archive all acts immediately without confirmation. It
+  archives currently downloaded articles from the selected feed or the section’s current subscriptions,
   without changing read status or bookmarks. Reload the current article list and
   counts; newly downloaded articles remain unarchived. Deletion preserves
   articles and is refused while a relevant background import is running.
@@ -436,7 +436,7 @@ Main API routes:
 | POST /api/bookmark | Set per-user bookmark state with article id and bookmarked boolean; returns updated counts |
 | POST /api/read | Mark article read/unread (returns state_change delta) or mark selected sources/all read (returns full counts) |
 | POST /api/pdf | Same-origin article PDF download with article id and paper Letter/A4; no read/archive changes |
-| POST /api/archive | Set per-user archive state with article id and archived boolean (state_change delta), or action=all with folder_id (full sidebar counts) |
+| POST /api/archive | Set per-user archive state with article id and archived boolean (state_change delta), or action=all with exactly one of folder_id or source_id (full sidebar counts) |
 
 ### Read and archive tracking
 
@@ -478,8 +478,8 @@ article, allocating only its missing sequences. Never trust client-supplied
 sequence numbers. Return the confirmed previous/new flag and source IDs;
 the browser updates cached sidebar counts (including shared and historical
 memberships) synchronously after success. Periodic refresh reconciles full
-counts and sequence metadata. Bulk mark-read, section archive and bookmark changes still
-return complete counts; section archive advances the selected source ranges in
+counts and sequence metadata. Bulk mark-read, bulk archive and bookmark changes still
+return complete counts; bulk archive advances the selected source ranges in
 archive_state using the same metadata snapshot for the returned counts. This is appropriate for the current small database, but whole-catalog scans
 may become a scaling concern. One dashboard process serializes read/archive-state
 writes; multi-process/multi-user concurrency and authentication are not yet

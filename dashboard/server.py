@@ -182,14 +182,23 @@ class DashboardData:
     def change_archive(self, body):
         if body.get("action") != "all":
             return self.change_article_state(body, "archived", self.archive_state)
-        folder = body.get("folder_id")
-        if type(folder) is not int or folder < 1:
-            raise ValueError("Invalid folder ID")
+        scopes = [key for key in ("folder_id", "source_id") if key in body]
+        if len(scopes) != 1:
+            raise ValueError("Specify one folder or source")
+        scope = scopes[0]
+        identifier = body[scope]
+        if type(identifier) is not int or identifier < 1:
+            raise ValueError("Invalid folder or source ID")
         with self.read_lock:
-            if not self.db.folders.find_one({"_id": folder}, {"_id": 1}):
-                raise ValueError("Folder not found")
             configured = deck.configured_sources(self.db)
-            selected = {source.id for source in configured if source.folder_id == folder}
+            if scope == "folder_id":
+                if not self.db.folders.find_one({"_id": identifier}, {"_id": 1}):
+                    raise ValueError("Folder not found")
+                selected = {source.id for source in configured if source.folder_id == identifier}
+            else:
+                selected = {source.id for source in configured if source.id == identifier}
+                if not selected:
+                    raise ValueError("Source not found")
             rows, states, bookmarks, archives = self.state_snapshot()
             # Never pass an empty selection to mark_all (that means all sources).
             if selected:
