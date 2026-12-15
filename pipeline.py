@@ -1066,6 +1066,53 @@ def srcset_image(value):
     return max(candidates, key=lambda entry: entry[0])[2]
 
 
+def datawrapper_chart_url(value):
+    """Recognize public Datawrapper chart URLs, not arbitrary iframe sources."""
+    try:
+        parts = urlsplit(value or "")
+    except ValueError:
+        return None
+    if (parts.scheme != "https" or parts.netloc != "datawrapper.dwcdn.net"
+            or parts.query or parts.fragment):
+        return None
+    match = re.fullmatch(r"/([A-Za-z0-9]{5})/([1-9][0-9]*)/?", parts.path)
+    if not match:
+        return None
+    chart, version = match.groups()
+    return f"https://datawrapper.dwcdn.net/{chart}/plain-s.png?v={version}"
+
+
+def normalize_chart_embeds(soup, base_url):
+    """Convert supported interactive charts to linked static images in place."""
+    for frame in soup.find_all("iframe"):
+        # Avoid restoring hidden, navigation, advertising or unrelated embeds.
+        if (frame.get("aria-hidden") == "true" or frame.has_attr("hidden")
+                or frame.find_parent(["nav", "footer", "aside", "noscript", "form"])
+                or any(parent.get("aria-hidden") == "true" or parent.has_attr("hidden")
+                       for parent in frame.parents if isinstance(parent, Tag))):
+            continue
+        url = absolute_reference(frame.get("src", ""), base_url)
+        image = datawrapper_chart_url(url)
+        if not image:
+            continue
+        label = frame.get("title") or frame.get("aria-label") or "Datawrapper chart"
+        paragraph = soup.new_tag("p")
+        link = soup.new_tag("a", href=url)
+        link.append(soup.new_tag("img", src=image, alt=label))
+        paragraph.append(link)
+        frame.replace_with(paragraph)
+
+
+def is_static_chart_image(src):
+    try:
+        parts = urlsplit(src or "")
+    except ValueError:
+        return False
+    return (parts.scheme == "https" and parts.netloc == "datawrapper.dwcdn.net"
+            and bool(re.fullmatch(r"/[A-Za-z0-9]{5}/plain-s\.png", parts.path))
+            and bool(re.fullmatch(r"v=[1-9][0-9]*", parts.query)))
+
+
 def normalize_lazy_images(soup):
     """Expose a real source in markup for extractors that only understand img src."""
     for img in soup.find_all("img"):
@@ -1348,7 +1395,8 @@ def restore_metadata_lead(cooked, src):
     if not src:
         return cooked
     soup = BeautifulSoup(cooked, "html.parser")
-    if soup.find(["img", "graphic"]) or len(soup.get_text(" ", strip=True)) < 200:
+    if (any(not is_static_chart_image(img.get("src")) for img in soup.find_all(["img", "graphic"]))
+            or len(soup.get_text(" ", strip=True)) < 200):
         return cooked
     figure = soup.new_tag("figure")
     figure.append(soup.new_tag("img", attrs={"src": src, "alt": ""}))
@@ -1889,6 +1937,7 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     # including nested p tags introduced by older raw-HTML cleanup.
     soup = BeautifulSoup(raw, "lxml")
     metadata_lead = metadata_lead_image(soup, base_url)
+    normalize_chart_embeds(soup, base_url)
     # Remove common interactive and visually hidden elements before extraction.
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()

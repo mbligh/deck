@@ -271,6 +271,10 @@ articles are unchanged until explicitly reparsed.
   Preserve captions and avoid duplicate responsive
   variants. A unique headline and unambiguous lead image can qualify a short
   or image-only article without substantial prose.
+- Before removing iframes, turn explicitly versioned public Datawrapper chart
+  embeds into linked static PNGs at their original article position. Only the
+  exact Datawrapper CDN and chart URL pattern qualify; other frames remain
+  excluded. Static chart images also do not suppress primary-photo recovery.
 - For successful prose-only extractions, recover the primary article image when
   the unique H1 and current URL identify a single Schema.org Article, NewsArticle
   or BlogPosting and all declared image variants agree with the unique Open

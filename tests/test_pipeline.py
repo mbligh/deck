@@ -798,6 +798,54 @@ class MetadataLeadImageTests(unittest.TestCase):
         self.assertNotIn("<img", self.extract(self.page(), "<p>Short teaser.</p>")["cooked"])
 
 
+class ChartEmbedTests(unittest.TestCase):
+    url = "https://example.org/news"
+    chart_url = "https://datawrapper.dwcdn.net/Ab123/7/"
+    chart_image = "https://datawrapper.dwcdn.net/Ab123/plain-s.png?v=7"
+    before = "The first substantial paragraph of reporting is about the economic trend. " * 5
+    after = "The second substantial paragraph discusses the implications of the data. " * 5
+
+    def test_chart_survives_real_readability_and_raw_compaction_in_order(self):
+        from bs4 import BeautifulSoup
+        from dashboard.server import sanitize
+        raw = f"""<main><article><h1>Economic data</h1>
+            <p>{self.before}</p><div class="chart-container">
+            <iframe src="{self.chart_url}" title="Economic indicators" onload="bad()"></iframe>
+            <script>bad()</script></div><p>{self.after}</p></article></main>"""
+        stored = p.unpack_raw_html({"raw_html": p.pack_raw_html(raw.encode()),
+                                   "raw_html_encoding": p.RAW_ENCODING})
+        result = p.parse_html(stored, base_url=self.url, parser="readability")
+        for value in (result["cooked"], result["markdown"], sanitize(result["cooked"], self.url)):
+            self.assertLess(value.index("The first substantial"), value.index(self.chart_image))
+            self.assertLess(value.index(self.chart_image), value.index("The second substantial"))
+            self.assertIn(self.chart_url, value)
+            self.assertNotIn("<iframe", value)
+            self.assertNotIn("bad()", value)
+        self.assertEqual(BeautifulSoup(result["cooked"], "html.parser").img["alt"], "Economic indicators")
+
+    def test_other_or_hidden_iframes_are_not_promoted(self):
+        from bs4 import BeautifulSoup
+        for frame in (
+            '<iframe src="https://datawrapper.dwcdn.net.evil.test/Ab123/7/"></iframe>',
+            '<iframe src="https://datawrapper.dwcdn.net/Ab123/7/?other=x"></iframe>',
+            '<iframe src="https://datawrapper.dwcdn.net/Ab123/"></iframe>',
+            '<iframe src="javascript:bad()"></iframe>',
+            f'<aside><iframe src="{self.chart_url}"></iframe></aside>',
+            f'<div hidden><iframe src="{self.chart_url}"></iframe></div>',
+        ):
+            with self.subTest(frame=frame):
+                soup = BeautifulSoup(frame, "html.parser")
+                p.normalize_chart_embeds(soup, self.url)
+                self.assertIsNone(soup.img)
+
+    def test_static_chart_does_not_prevent_lead_photo_recovery(self):
+        cooked = f'<p>{self.before}</p><img src="{self.chart_image}"><p>{self.after}</p>'
+        result = p.restore_metadata_lead(cooked, "https://example.org/hero.jpg")
+        self.assertIn("hero.jpg", result)
+        self.assertIn(self.chart_image, result)
+        self.assertLess(result.index("hero.jpg"), result.index(self.chart_image))
+
+
 class LeadFigureTests(unittest.TestCase):
     def test_guardian_lead_photo_and_caption(self):
         prose = ("This is a substantial article with instructions and a description. "
