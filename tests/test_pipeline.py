@@ -798,6 +798,57 @@ class MetadataLeadImageTests(unittest.TestCase):
         self.assertNotIn("<img", self.extract(self.page(), "<p>Short teaser.</p>")["cooked"])
 
 
+class CopyEmbedTests(unittest.TestCase):
+    def test_audio_widget_normalized_before_readability_scores_links(self):
+        prose = "This podcast episode discusses a fascinating topic and its background. " * 6
+        raw = f"""<main><article><h1>Episode notes</h1>
+        <article aria-label="audio-module"><h4>Episode title</h4>
+        <a class="audio-module-listen" href="/episode.mp3">Listen</a>
+        <a href="/transcript">Transcript</a>
+        <ul class="audio-module-more-tools">
+          <li><a href="/episode.mp3">Download</a></li>
+          <li><button data-embed-url="/player">Embed</button>
+          <div><input readonly value='&lt;iframe src="/player"&gt;'>
+          <code>&lt;iframe src="/player"&gt;</code></div></li>
+          <li><a href="/transcript">Transcript</a></li>
+        </ul></article><div id="storytext"><p>{prose}</p></div></article></main>"""
+        result = p.parse_html(raw, parser="readability", base_url="https://example.org/news")
+        for field in ("cooked", "markdown"):
+            self.assertIn("Episode title", result[field])
+            self.assertIn("https://example.org/episode.mp3", result[field])
+            self.assertIn("https://example.org/transcript", result[field])
+            self.assertNotIn("/player", result[field])
+        self.assertIn(prose.strip(), result["cooked"])
+        self.assertEqual(result["cooked"].count("https://example.org/episode.mp3"), 1)
+
+    def test_copy_embed_control_removed_but_download_and_article_code_remain(self):
+        prose = "This podcast episode discusses the details of an interesting topic. " * 6
+        ending = "The episode continues with more information and commentary. " * 6
+        raw = f"""<main><article><h1>Episode notes</h1><p>{prose}</p>
+        <ul class="audio-module-more-tools">
+          <li class="audio-tool-download"><a href="/episodes/example.mp3">Download</a></li>
+          <li class="audio-tool-embed"><button data-embed-url="/player/example">Embed</button>
+          <div class="audio-embed-overlay"><label>Embed<input readonly value='&lt;iframe src="/player/example"&gt;&lt;/iframe&gt;'></label>
+          <b><code><b>&lt;</b>iframe src="/player/example"&gt;</code></b></div></li>
+        </ul><p>A legitimate HTML example: <code>&lt;iframe src="/tutorial"&gt;</code>.</p>
+        <p>{ending}</p></article></main>"""
+        for parser in ("readability", "trafilatura"):
+            with self.subTest(parser=parser):
+                result = p.parse_html(raw, parser=parser, base_url="https://example.org/news")
+                self.assertNotIn("/player/example", result["cooked"])
+                self.assertNotIn("/player/example", result["markdown"])
+                if parser == "readability":
+                    self.assertIn("https://example.org/episodes/example.mp3", result["cooked"])
+                self.assertIn("/tutorial", result["cooked"])
+                self.assertIn(ending.strip(), result["cooked"])
+        # The fallback extractor can independently discard link-only lists;
+        # verify our preprocessing has not removed the adjacent link.
+        with patch.object(p.trafilatura, "extract", return_value="<p>Valid article.</p>") as extractor:
+            p.parse_html(raw, parser="trafilatura", base_url="https://example.org/news")
+            prepared = extractor.call_args.args[0]
+            self.assertIn("https://example.org/episodes/example.mp3", prepared)
+            self.assertNotIn("/player/example", prepared)
+
 class AdSlotTests(unittest.TestCase):
     def test_explicit_ad_slots_removed_without_filtering_article_text(self):
         from bs4 import BeautifulSoup

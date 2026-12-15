@@ -1943,6 +1943,41 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     # never remove article text merely because it mentions advertising.
     for node in soup.select("div.google-ad:has(> .adunit)"):
         node.decompose()
+    # Copy-embed UI is often hidden by CSS and includes escaped iframe code,
+    # rather than an actual iframe. Recognize the explicit embed button and
+    # read-only markup field together, without removing nearby download links
+    # or legitimate HTML samples from technical articles.
+    for tool in soup.select("li:has(> button[data-embed-url]):has(input[readonly])"):
+        if tool.parent is not None and not tool.find("a", href=True) and any(
+                re.match(r"\s*<iframe\b", field.get("value", ""), re.I)
+                for field in tool.select("input[readonly]")):
+            tools_list = tool.find_parent("ul", class_="audio-module-more-tools")
+            module = tool.find_parent("article", attrs={"aria-label": "audio-module"})
+            tool.decompose()
+            if module is None or tools_list is None:
+                continue
+            # Audio widgets are dominated by controls and link-only lists.
+            # Give the extractor a simple semantic paragraph instead, but
+            # only when the tool links cover every destination in the widget.
+            links = tools_list.find_all("a", href=True)
+            if not links or {a["href"] for a in module.find_all("a", href=True)} != {a["href"] for a in links}:
+                continue
+            headings = module.find_all(["h1", "h2", "h3", "h4", "h5", "h6"])
+            if len(headings) != 1 or module.find(["p", "img", "figure", "video", "audio", "table"]):
+                continue
+            paragraph = soup.new_tag("p")
+            paragraph.append(headings[0].get_text(" ", strip=True) + " — ")
+            seen = set()
+            for link in links:
+                if link["href"] in seen:
+                    continue
+                if seen:
+                    paragraph.append(" · ")
+                anchor = soup.new_tag("a", href=link["href"])
+                anchor.string = link.get_text(" ", strip=True)
+                paragraph.append(anchor)
+                seen.add(link["href"])
+            module.replace_with(paragraph)
     # Remove common interactive and visually hidden elements before extraction.
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()

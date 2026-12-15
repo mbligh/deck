@@ -233,6 +233,12 @@ articles are unchanged until explicitly reparsed.
   elements, scripts, styles, noscript and iframe before extraction.
   Remove explicitly marked Google ad containers with a direct adunit child
   before either extractor runs; retain ordinary prose mentioning advertising.
+  Remove copy-embed list controls identified by an explicit embed button and
+  a read-only iframe markup field; keep adjacent download links and real code
+  examples in the article body. Simplify marked audio-module widgets with
+  equivalent tool links into a title and links before extraction, so removing
+  the embed dialog does not cause Readability to drop the podcast download or
+  transcript.
 - Resolve relative URLs and srcset candidates against the final HTTP URL or
   valid document base; restore lazy images using data-src/data-lazy-src/
   data-original without replacing real src values. When src is missing or
