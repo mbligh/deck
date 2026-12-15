@@ -60,7 +60,9 @@ function setup({realDetail = false} = {}) {
             }
             const query = new URLSearchParams(url.split("?")[1]);
             requests.push(Number(query.get("offset")));
-            const matching = data.filter(a => query.get("view")==="all" || (query.get("view")==="bookmarked" ? a.bookmarked : !a.archived));
+            const requestedSources = query.getAll("source").map(Number);
+            const matching = data.filter(a => (!requestedSources.length || a.sources.some(id=>requestedSources.includes(id))) &&
+                (query.get("view")==="all" || (query.get("view")==="bookmarked" ? a.bookmarked : !a.archived)));
             const start = Number(query.get("offset"));
             return {articles:matching.slice(start,start+2),more:matching.length>start+2};
         };
@@ -80,8 +82,8 @@ function setup({realDetail = false} = {}) {
             }
             applyCounts({total_unarchived:data.filter(a=>!a.archived).length, total_all:data.length,
                 total_bookmarked:data.filter(a=>a.bookmarked).length,
-                groups:[{sources:[{id:1,unarchived_count:data.filter(a=>a.sources.includes(1)&&!a.archived).length,
-                    all_count:2,bookmark_count:data.filter(a=>a.sources.includes(1)&&a.bookmarked).length}]}]});
+                groups:[{sources:[1,2,3,4].map(id=>({id,unarchived_count:data.filter(a=>a.sources.includes(id)&&!a.archived).length,
+                    all_count:data.filter(a=>a.sources.includes(id)).length,bookmark_count:data.filter(a=>a.sources.includes(id)&&a.bookmarked).length}))}]});
         };
         writeRead = async ({sources, id, read}) => {
             if (id) {
@@ -183,6 +185,81 @@ for (const shortcut of ["Backspace", "Delete"]) {
         assert.deepEqual(rows().map(r=>r.articleId),["2","3"]);
     });
 }
+// Build a sidebar with section-wide and individual-feed rows in DOM order.
+function navigationSetup() {
+    const fixture = setup();
+    const {context} = fixture;
+    vm.runInContext(`
+        var navigationFolders = [[1,2],[3,4]].map(ids => {
+            const folder = {hidden:false, open:false};
+            const buttons = ids.map(id => {
+                const b = sourceButton("Feed " + id, 1, [id]);
+                b.hasAttribute = attr => attr === "data-feed";
+                b.closest = () => folder;
+                b.scrollIntoView = () => {};
+                return b;
+            });
+            const all = sourceButton("All section", "", ids);
+            all.hasAttribute = () => false;
+            all.closest = () => folder;
+            folder.all = all;
+            folder.buttons = buttons;
+            folder.querySelectorAll = () => buttons;
+            folder.querySelector = selector => selector === ".source:not([data-feed])" ? all : null;
+            all.scrollIntoView = () => {};
+            return folder;
+        });
+        sources.querySelectorAll = selector => selector.startsWith("details") ? navigationFolders :
+            navigationFolders.flatMap(folder => selector === ".source" ? [folder.all, ...folder.buttons] : folder.buttons);
+    `,context);
+    return {...fixture, folders:context.navigationFolders};
+}
+
+test("archiving the final article in a section advances to the next nonempty section without reading it", async () => {
+    const {context,data,rows,folders,key} = navigationSetup();
+    data[1].archived = true;
+    data[2].sources = [3];
+    data[3].sources = [4];
+    await context.selectSource(folders[0].all);
+    assert.deepEqual(rows().map(r=>r.articleId), ["1"]);
+    await key("Delete");
+    assert.equal(data[0].archived,true);
+    assert.deepEqual(rows().map(r=>r.articleId), ["3","4"]);
+    assert.equal(rows()[0].classList.contains("selected"),true);
+    assert.equal(folders[1].all.classList.contains("selected"),true);
+    assert.equal(folders[1].open,true);
+    assert.deepEqual(Array.from(context.detailCalls.at(-1)), ["3",false]);
+    assert.equal(context.readCalls.length,0);
+});
+
+test("archiving the last feed article skips empty feeds and does not wrap at the end", async () => {
+    const {context,data,rows,folders,key} = navigationSetup();
+    data[1].archived = true;
+    data[2].archived = true;
+    data[3].sources = [4];
+    await context.selectSource(folders[0].buttons[0]);
+    await key("Backspace");
+    assert.deepEqual(rows().map(r=>r.articleId), ["4"]);
+    assert.equal(folders[1].buttons[1].classList.contains("selected"),true);
+    await key("Delete");
+    assert.equal(rows().length,0);
+    assert.equal(folders[1].buttons[1].classList.contains("selected"),true);
+    assert.equal(context.readCalls.length,0);
+});
+
+test("archiving the last loaded article reloads remaining articles before crossing feeds", async () => {
+    const {context,data,rows,folders,key} = navigationSetup();
+    data[2].sources = [1];
+    data[3].sources = [4];
+    await context.selectSource(folders[0].buttons[0]);
+    assert.deepEqual(rows().map(r=>r.articleId), ["1","2"]);
+    await key("Delete");
+    await key("Delete");
+    assert.deepEqual(rows().map(r=>r.articleId), ["3"]);
+    assert.equal(folders[0].buttons[0].classList.contains("selected"),true);
+    assert.deepEqual(Array.from(context.detailCalls.at(-1)), ["3",false]);
+});
+
 test("section archive reloads from the first page without marking articles read", async () => {
     const {context, data, rows} = setup();
     data[0].read = true;

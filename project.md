@@ -377,8 +377,11 @@ JSON POSTs, with bounded request size.
   to the next nonempty feed, skipping hidden feeds and avoiding overlapping
   folder-wide lists. No wrap after final feed or All articles. Backspace and
   Delete archive the selected article without changing read or bookmark state.
-  In Unarchived it disappears and selection moves to an adjacent article
-  (without marking that article read); All and Bookmarked retain the row.
+  In Unarchived it disappears and selection moves to an adjacent article.
+  When no rows remain, reload the current list to check for further articles,
+  then advance to the next nonempty feed (or next nonempty section for a
+  section-wide selection) in sidebar order, without wrapping. Neither
+  transition marks the next article read; All and Bookmarked retain the row.
   Archive is one-way on the keyboard; the reader has an Unarchive action
   to restore it. Repeated keydown events do not archive successive articles.
   Keyboard shortcuts do not intercept editing fields or dialogs.

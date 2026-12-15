@@ -201,8 +201,14 @@ async function archiveArticle(id, archived) {
             loadDetail(next.articleId, false);
             next.scrollIntoView?.({block: "nearest", inline: "nearest"});
         } else {
-            // Fetch another page, or display the empty state if the feed is done.
-            await loadList();
+            // Reload the current feed first: there may be another page or
+            // a newly arrived article. Only cross feeds after a confirmed
+            // empty response, never after an error or intervening navigation.
+            const pending = loadList();
+            const version = listVersion;
+            const first = await pending;
+            if (first === null && version === listVersion && viewMode === "unarchived")
+                await advanceFeed(false, true);
         }
     } catch (_) {} finally {
         pendingArchives.delete(id);
@@ -1029,15 +1035,27 @@ async function loadDetail(id, mark = false) {
         if (version === detailVersion) message(reader, "Cannot load article: " + err.message);
     }
 }
-// Continue in sidebar feed order, not through overlapping "All ..." lists.
-// A folder aggregate advances past its member feeds; All articles has no successor.
-function nextFeed(current) {
+// Continue in sidebar order without revisiting overlapping lists.
+// Arrow Down advances through feeds; archive preserves section-wide selection.
+// All articles has no successor.
+function nextFeed(current, preserveSection = false) {
     if (!current) return null;
     const feeds = Array.from(sources.querySelectorAll(".source[data-feed]"));
     let last = current;
     if (!current.hasAttribute("data-feed")) {
         const folder = current.closest("details.feed-folder");
         if (!folder) return null;
+        if (preserveSection) {
+            const folders = Array.from(sources.querySelectorAll("details.feed-folder"));
+            const index = folders.indexOf(folder);
+            if (index < 0) return null;
+            for (const next of folders.slice(index + 1)) {
+                if (Array.from(next.querySelectorAll(".source[data-feed]")).some(
+                    b => viewMode === "all" || Number(b.querySelector(".count").textContent) > 0))
+                    return next.querySelector(".source:not([data-feed])");
+            }
+            return null;
+        }
         last = Array.from(folder.querySelectorAll(".source[data-feed]")).at(-1);
     }
     const index = feeds.indexOf(last);
@@ -1045,17 +1063,17 @@ function nextFeed(current) {
     // Sidebar visibility is deferred, so consult the current view counts.
     return feeds.slice(index + 1).find(b => viewMode === "all" || Number(b.querySelector(".count").textContent) > 0) || null;
 }
-async function advanceFeed() {
+async function advanceFeed(markFirst = true, preserveSection = false) {
     crossingFeed = true;
     try {
         let version = listVersion;
         await readWrites;
         if (version !== listVersion) return;
         let button;
-        while ((button = nextFeed(selectedSource))) {
+        while ((button = nextFeed(selectedSource, preserveSection))) {
             const folder = button.closest("details.feed-folder");
             if (folder) folder.open = true;
-            const pending = selectSource(button, true);
+            const pending = selectSource(button, markFirst);
             version = listVersion;
             const first = await pending;
             if (version !== listVersion || selectedSource !== button) return;
