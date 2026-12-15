@@ -222,6 +222,14 @@ async function markSourcesRead(names) {
     if (refreshDetail) await loadDetail(selectedItem.articleId, false);
 }
 
+async function archiveSection(folderId) {
+    const version = listVersion;
+    await writeState("/api/archive", {action: "all", folder_id: folderId});
+    // Reload the authoritative prefix: affected rows may also be shared with
+    // other sources, and the old pagination offset is no longer valid.
+    if (version === listVersion) await loadList();
+}
+
 let sections = [], rssSources = new Set(), sourceMenu, sourceSubmenu, sourceSubmenuTrigger;
 function closeSourceSubmenu() {
     sourceSubmenu?.remove();
@@ -289,9 +297,13 @@ function showSourceMenu(e, id, currentSection, folderNames = null, folderName = 
             await loadSources(null, true);
         } catch (err) { window.alert(err.message); }
     }
-    const mark = element("button", "Mark all read");
+    const mark = element("button", folderNames ? "Archive all" : "Mark all read");
     mark.onclick = async () => {
-        try { await markSourcesRead(folderNames || [id]); } catch (_) {}
+        closeSourceMenu();
+        try {
+            if (folderNames) await archiveSection(id);
+            else await markSourcesRead([id]);
+        } catch (_) {}
     };
     if (!folderNames || folderNames.length) menu.append(mark);
     const rename = element("button", "Rename…");

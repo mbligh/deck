@@ -158,6 +158,51 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(row["read"])
         self.assertEqual(list(self.db.archive_state.find()), before)
 
+    def test_archive_section_scopes_to_current_feeds_and_preserves_other_state(self):
+        extra = catalog.insert_source(self.db, "News extra", ["https://extra.example/rss"], "News", format="RSS")
+        def add(title, sources, status="succeeded"):
+            return self.db.articles.insert_one({"title": title, "sources": sources,
+                "download": {"status": status}}).inserted_id
+        news = add("News only", [1])
+        second = add("Second feed", [extra])
+        outside = add("Technology only", [2])
+        pending = add("Not downloaded yet", [1], "pending")
+        self.data.change_read({"id": str(news), "read": True})
+        self.data.change_bookmark({"id": str(second), "bookmarked": True})
+        self.data.sources()
+        read_before = list(self.db.read_state.find())
+        bookmark_before = list(self.db.bookmarks.find())
+        articles_before = list(self.db.articles.find())
+        counts = self.data.change_archive({"action": "all", "folder_id": self.news})
+        self.assertEqual(counts["total_unarchived"], 1)
+        self.assertEqual(counts["total_all"], 5)
+        self.assertEqual(counts["total_bookmarked"], 1)
+        self.assertEqual(list(self.db.read_state.find()), read_before)
+        self.assertEqual(list(self.db.bookmarks.find()), bookmark_before)
+        self.assertEqual(list(self.db.articles.find()), articles_before)
+        self.assertEqual([r["id"] for r in self.data.list([], 0)["articles"]], [str(outside)])
+        for identifier in (self.id, news, second):
+            self.assertTrue(self.data.detail(str(identifier))["archived"])
+        self.assertFalse(self.data.detail(str(self.id))["read"])
+        self.assertTrue(self.data.detail(str(news))["read"])
+        self.assertTrue(self.data.list([], 0, view="bookmarked")["articles"][0]["archived"])
+        self.assertFalse(DashboardData(self.db, user="other").detail(str(news))["archived"])
+        # Repeat harmlessly; new downloads receive higher sequence numbers.
+        self.assertEqual(self.data.change_archive({"action": "all", "folder_id": self.news}), counts)
+        self.db.articles.update_one({"_id": pending}, {"$set": {"download.status": "succeeded"}})
+        self.assertFalse(self.data.detail(str(pending))["archived"])
+        self.data.change_archive({"id": str(news), "archived": False})
+        self.assertFalse(self.data.detail(str(news))["archived"])
+
+    def test_archive_empty_or_invalid_section_never_archives_all(self):
+        empty = catalog.folder_id(self.db, "Empty")
+        counts = self.data.sources()
+        self.assertEqual(self.data.change_archive({"action": "all", "folder_id": empty}), counts)
+        for identifier in (None, True, "1", 0, 999):
+            with self.assertRaises(ValueError):
+                self.data.change_archive({"action": "all", "folder_id": identifier})
+        self.assertEqual(self.db.archive_state.count_documents({}), 0)
+
     def test_single_state_writes_use_cached_sequences_without_catalog_queries(self):
         self.data.sources()  # already-needed metadata/count snapshot
         article = str(self.id)
@@ -462,6 +507,16 @@ class DashboardTest(unittest.TestCase):
                     self.assertEqual(json.load(response)["articles"], [])
                 with urlopen(base + "/api/articles?view=bookmarked") as response:
                     self.assertTrue(json.load(response)["articles"][0]["archived"])
+                def post_archive(body):
+                    return urlopen(Request(base + "/api/archive", data=json.dumps(body).encode(),
+                        headers={"Origin": base, "Content-Type": "application/json"}))
+                with post_archive({"id": str(self.id), "archived": False}) as response:
+                    self.assertFalse(json.load(response)["state_change"]["value"])
+                with post_archive({"action": "all", "folder_id": self.db.folders.find_one({"name": "World"})["_id"]}) as response:
+                    self.assertEqual(json.load(response)["total_unarchived"], 0)
+                with self.assertRaises(HTTPError) as error:
+                    post_archive({"action": "all"})
+                self.assertEqual(error.exception.code, 400)
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base + "/api/articles?view=invalid")
                 self.assertEqual(error.exception.code, 400)

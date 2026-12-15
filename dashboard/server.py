@@ -180,7 +180,22 @@ class DashboardData:
                                      "field": field, "previous": previous, "value": value}}
 
     def change_archive(self, body):
-        return self.change_article_state(body, "archived", self.archive_state)
+        if body.get("action") != "all":
+            return self.change_article_state(body, "archived", self.archive_state)
+        folder = body.get("folder_id")
+        if type(folder) is not int or folder < 1:
+            raise ValueError("Invalid folder ID")
+        with self.read_lock:
+            if not self.db.folders.find_one({"_id": folder}, {"_id": 1}):
+                raise ValueError("Folder not found")
+            configured = deck.configured_sources(self.db)
+            selected = {source.id for source in configured if source.folder_id == folder}
+            rows, states, bookmarks, archives = self.state_snapshot()
+            # Never pass an empty selection to mark_all (that means all sources).
+            if selected:
+                self.archive_state.mark_all(rows, selected)
+                archives = self.archive_state.states()
+            return self.sources(snapshot=(rows, states, bookmarks, archives), configured=configured)
 
     def sources(self, *, snapshot=None, configured=None):
         configured = deck.configured_sources(self.db) if configured is None else configured

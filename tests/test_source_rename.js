@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const path = require("node:path");
 
 function setup() {
-    const menus = [], requests = [], prompts = [], alerts = [], reloads = [], marks = [], confirms = [], gets = [];
+    const menus = [], requests = [], prompts = [], alerts = [], reloads = [], marks = [], archives = [], confirms = [], gets = [];
     let answer = "Renamed";
     const document = {
         querySelector: () => ({}),
@@ -41,17 +41,17 @@ function setup() {
             requests.push([url, JSON.parse(opts.body)]);
             return {ok: true, json: async () => ({})};
         },
-        reloads, marks
+        reloads, marks, archives
     });
     const js = fs.readFileSync(path.join(__dirname, "../dashboard/static/app.js"), "utf8");
     vm.runInContext(js.replace(/\bloadSources\(\);\s*$/, ""), context);
-    vm.runInContext('loadSources = async (...args) => reloads.push(args); sourceLabels.set(1, "BBC News"); markSourcesRead = async names => marks.push(Array.from(names));', context);
+    vm.runInContext('loadSources = async (...args) => reloads.push(args); sourceLabels.set(1, "BBC News"); markSourcesRead = async names => marks.push(Array.from(names)); archiveSection = async id => archives.push(id);', context);
     function open(folder, action = "Rename…") {
         vm.runInContext('showSourceMenu({preventDefault(){}, clientX: 20, clientY: 20}, ' +
             (folder ? '3, null, [1, 2], "News"' : '1, "News"') + ')', context);
         return menus.at(-1).children.find(el => el.textContent === action);
     }
-    return {context, open, menus, gets, requests, prompts, alerts, reloads, marks, confirms, answer: value => answer = value};
+    return {context, open, menus, gets, requests, prompts, alerts, reloads, marks, archives, confirms, answer: value => answer = value};
 }
 
 test("source rename posts stable ID, prompts with display name, and reloads", async () => {
@@ -74,11 +74,14 @@ test("folder rename posts folder action; cancelling changes nothing", async () =
     assert.equal(ui.requests.length, 1);
 });
 
-test("right-click mark all read for feeds and folders requires no confirmation", async () => {
+test("right-click archives sections and marks individual feeds read without confirmation", async () => {
     const ui = setup();
     await ui.open(false, "Mark all read").onclick();
-    await ui.open(true, "Mark all read").onclick();
-    assert.deepEqual(ui.marks.map(names => Array.from(names)), [[1], [1, 2]]);
+    assert.equal(ui.open(true, "Mark all read"), undefined);
+    assert.equal(ui.open(false, "Archive all"), undefined);
+    await ui.open(true, "Archive all").onclick();
+    assert.deepEqual(ui.marks.map(names => Array.from(names)), [[1]]);
+    assert.deepEqual(ui.archives, [3]);
     assert.deepEqual(ui.confirms, []);
     await ui.open(false, "Delete feed").onclick();
     await ui.open(true, "Delete folder").onclick();
