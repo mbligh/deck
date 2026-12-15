@@ -133,6 +133,17 @@ time. Debug INDEX output prints the normalized URL.
 Site-specific acceptance rules are applied before insertion and again during
 download/redirect/reparse where applicable. A Digg-specific RSS filter for
 sponsored/affiliate kickers is keyed by rss_filter, not the mutable name.
+Generic RSS exclusions in metadata/sites.json (rss_filters) match exact
+article hostnames and case-insensitive whole tags or media keywords before
+queue insertion, including dry-run indexing. feedparser merges RSS category,
+DC subject and Atom category into tags (and may include media keywords there);
+retain tags and comma-separated media keywords in source_metadata for
+accepted entries. Missing metadata does not reject a story. Rejected entries
+log FILTER with the matching term, do not modify existing records and do not
+enter the download queue. Only WIRED is configured initially: exclude Gear
+Buying Guides, Deals and Reviews, commercial subjects and shopping/buying/gift
+guide/product review keywords, but retain Gear News and Events, How To and
+other reporting unless explicitly tagged commercial.
 
 ## Download queue and extraction
 
@@ -325,7 +336,7 @@ articles are unchanged until explicitly reparsed.
 | Slashdot | Isolate a unique article div.p story body and use shared normalization; fall back for unusual layouts |
 | The Register | Prefer primary article, use unique main article .bodytext fallback; avoid extracting the homepage/recommendations |
 | Guardian | Recover missing unique lead figure from explicitly marked article media, preserving caption/credit |
-| Wired | Recover lead image and normalize inline asset figures; reject paths ending in -coupon(s), -promo-code(s), -coupon-code(s), -discount-code(s), ignoring case/query/trailing slash |
+| Wired | Recover lead image and normalize inline asset figures; reject paths ending in -coupon(s), -promo-code(s), -coupon-code(s), -discount-code(s), ignoring case/query/trailing slash; exclude explicit commercial RSS categories, subjects and keywords before queueing (not all Gear articles) |
 | Ars Technica | Join explicitly marked post-content sections across ad/column wrappers before extraction; restore the unique intro-image lead and credit from the header (including lightboxes), exclude hidden responsive duplicates, normalize inline lightbox figures and explicitly labelled multi-photo gallery blocks with identical responsive caption duplicates, and exclude author/recommendation cards |
 | Smithsonian | Normalize single-photo figures in the uniquely marked article body (even when it lies outside main); restore captions and credits after extraction, excluding responsive banner duplicates |
 | Epicurious | Opt in to the generic Schema.org JSON-LD Recipe renderer when a unique complete primary recipe is present; preserve structured ingredients, preparation groups/steps, introduction, yield, time and an image; use existing extraction if unsupported, ambiguous, incomplete or explicitly restricted |

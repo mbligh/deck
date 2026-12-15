@@ -452,6 +452,34 @@ def ensure_indexes(db):
     db.sites.create_index("next_allowed")
 
 
+class RSSPolicy:
+    """Exact-host, exact-term exclusions for metadata supplied by RSS/Atom."""
+    def __init__(self, path=None):
+        config = json.loads(Path(path or Path(__file__).parent / "metadata" / "sites.json").read_text())
+        self.hosts = {}
+        for group in config.get("rss_filters", {}).values():
+            rules = {}
+            for key in ("tags", "keywords"):
+                values = group.get("exclude_" + key, [])
+                if not isinstance(values, list) or any(not isinstance(v, str) or not v.strip() for v in values):
+                    raise ValueError("Invalid RSS exclusion list: " + key)
+                rules[key] = {v.strip().casefold() for v in values}
+            for host in group["hostnames"]:
+                host = host.lower().rstrip(".")
+                if host in self.hosts:
+                    raise ValueError("Duplicate hostname in RSS filters")
+                self.hosts[host] = rules
+
+    def exclusion(self, url, record):
+        rules = self.hosts.get(urlsplit(url).hostname)
+        if rules is not None:
+            for key, excluded in rules.items():
+                for term in record.get("rss_" + key, []):
+                    if isinstance(term, str) and term.strip().casefold() in excluded:
+                        return f"{key}: {term.strip()}"
+        return None
+
+
 def index_entries(source, db=None, *, dry_run=False):
     if not dry_run:
         if db is None:
@@ -461,6 +489,7 @@ def index_entries(source, db=None, *, dry_run=False):
             raise RuntimeError("Indexing requires a configured numeric source ID")
         ensure_indexes(db)
     count = 0
+    rss_policy = RSSPolicy()
     for entry in source.entries:
         record = entry.json()
         try:
@@ -468,6 +497,10 @@ def index_entries(source, db=None, *, dry_run=False):
         except ValueError:
             continue
         if not downloader_for(url).accept_url(url):
+            continue
+        reason = rss_policy.exclusion(url, record)
+        if reason:
+            print(f"FILTER {source.name} {url} ({reason})")
             continue
         stamp = now()
         # Keep provider data nested; never let it overwrite queue state.

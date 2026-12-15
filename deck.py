@@ -157,6 +157,18 @@ class EntryRSS(Entry):
                 print(rss)
             raise
 
+    def json(self):
+        # feedparser merges RSS category, dc:subject and Atom category into
+        # tags (and may also add media:keywords to tags). Preserve these
+        # structured values, not the whole provider response.
+        tags = self.rss.get("tags") or []
+        terms = [tag["term"] for tag in tags if isinstance(tag, dict)
+                 and isinstance(tag.get("term"), str) and tag["term"].strip()]
+        keywords = self.rss.get("media_keywords")
+        keywords = [word.strip() for word in keywords.split(",") if word.strip()] if isinstance(keywords, str) else []
+        return super().json({"rss_tags": list(dict.fromkeys(terms)),
+                             "rss_keywords": list(dict.fromkeys(keywords))})
+
 
 class EntryRugby(Entry):
     def __init__(self, source, title, torrent, streaming):

@@ -1,6 +1,13 @@
 {
   "default_parser": "readability",
   "parser_overrides": {},
+  "rss_filters": {
+    "wired": {
+      "hostnames": ["wired.com", "www.wired.com"],
+      "exclude_tags": ["Gear / Buying Guides", "Gear / Deals", "Gear / Reviews", "Buying Guide", "Gift Guide", "Product Review", "Coupons"],
+      "exclude_keywords": ["Shopping", "Buying Guides", "Gift Guides", "Product Reviews"]
+    }
+  },
   "default_delay_seconds": 3,
   "groups": {
     "bbc": {"hostnames": ["bbc.com", "www.bbc.com", "bbc.co.uk", "www.bbc.co.uk", "feeds.bbci.co.uk"], "delay_seconds": 3}

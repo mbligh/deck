@@ -1046,6 +1046,56 @@ class SharedHeaderLeadTests(unittest.TestCase):
 
 
 class WiredTests(unittest.TestCase):
+    def test_rss_commercial_metadata_filtered_before_queueing(self):
+        from xml.sax.saxutils import escape
+        db = mongomock.MongoClient().deck
+        source = deck.SourceRSS("Mixed", "https://example.org/feed")
+        cases = [
+            ("https://www.wired.com/story/guide/", "<category>Gear / Buying Guides</category>", False),
+            ("https://wired.com/story/deal/", "<category> gear / DEALS </category>", False),
+            ("https://www.wired.com/review/widget/", "<category>Gear / Reviews</category>", False),
+            ("https://www.wired.com/story/pick/", "<dc:subject>Product Review</dc:subject>", False),
+            ("https://wired.com/story/widgets/", "<media:keywords>gadgets, SHOPPING , home</media:keywords>", False),
+            ("https://wired.com/story/gifts/", "<media:keywords>Gift Guides, gadgets</media:keywords>", False),
+            ("https://wired.com/story/ai/", "<category>Gear</category><category>Gear / Gear News and Events</category><media:keywords>AI, apps</media:keywords>", True),
+            ("https://www.wired.com/story/scam-alert/", "<category>Gear / How To and Advice</category>", True),
+            ("https://www.wired.com/story/market/", "<category>Business</category><media:keywords>online shopping policy, business</media:keywords>", True),
+            ("https://www.wired.com/story/uncategorized/", "", True),
+            ("https://example.org/story/review/", "<category>Gear / Reviews</category><media:keywords>Shopping</media:keywords>", True),
+            ("https://www.wired.com.evil.test/story/review/", "<dc:subject>Product Review</dc:subject>", True),
+        ]
+        xml = '<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Mixed</title>'
+        for url, metadata, _ in cases:
+            xml += f'<item><title>Article</title><link>{escape(url)}</link>{metadata}</item>'
+        rss = deck.feedparser.parse(xml + '</channel></rss>')
+        expected = {url for url, _, keep in cases if keep}
+        # A formerly accepted article must not be deleted or reset.
+        existing = {"url": cases[0][0], "download": {"status": "succeeded"},
+                    "cooked": "Original article", "sources": [123], "read_seq": {"123": 4}}
+        identifier = db.articles.insert_one(existing).inserted_id
+        output = io.StringIO()
+        with patch.object(deck, "fetch_rss", return_value=rss), redirect_stdout(output):
+            self.assertEqual(source.update(db=db, dry_run=True), len(expected))
+            self.assertEqual(db.articles.count_documents({}), 1)
+            self.assertEqual(source.update(db=db), len(expected))
+        self.assertIn("FILTER Mixed https://wired.com/story/widgets/", output.getvalue())
+        self.assertEqual({r["url"] for r in db.articles.find({"_id": {"$ne": identifier}})}, expected)
+        self.assertEqual(db.articles.find_one({"_id": identifier}), existing)
+        saved = db.articles.find_one({"url": "https://wired.com/story/ai/"})
+        self.assertIn("Gear / Gear News and Events", saved["source_metadata"]["rss_tags"])
+        self.assertEqual(saved["source_metadata"]["rss_keywords"], ["AI", "apps"])
+
+    def test_policy_is_configurable_for_another_exact_hostname(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "sites.json"
+            config.write_text('{"rss_filters":{"example":{"hostnames":["example.org"],"exclude_tags":["Sponsored"]}}}')
+            policy = p.RSSPolicy(config)
+            self.assertIsNotNone(policy.exclusion("https://example.org/story", {"rss_tags": [" sponsored "]}))
+            self.assertIsNone(policy.exclusion("https://example.org.evil.test/story", {"rss_tags": ["Sponsored"]}))
+            self.assertIsNone(policy.exclusion("https://example.org/story", {"rss_tags": ["Unsponsored"]}))
+
     def test_coupon_and_discount_stories_excluded_at_indexing(self):
         db = mongomock.MongoClient().deck
         source = deck.Source("Mixed", "https://example.com")
