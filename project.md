@@ -271,6 +271,12 @@ articles are unchanged until explicitly reparsed.
   Preserve captions and avoid duplicate responsive
   variants. A unique headline and unambiguous lead image can qualify a short
   or image-only article without substantial prose.
+- For successful prose-only extractions, recover the primary article image when
+  the unique H1 and current URL identify a single Schema.org Article, NewsArticle
+  or BlogPosting and all declared image variants agree with the unique Open
+  Graph image (ignoring only recognized resize/format parameters). This also
+  handles JavaScript-only photo placeholders in stored HTML, without downloading
+  again, guessing from social metadata alone or replacing existing photos.
 - Restore missing semantic section headings (H2–H6) within the selected
   primary article when the immediately following substantive paragraph matches
   exactly and uniquely in both source and extracted HTML. Preserve the original

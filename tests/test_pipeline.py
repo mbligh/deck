@@ -747,6 +747,57 @@ class GenericLeadFigureTests(unittest.TestCase):
             self.assertNotIn("cover.jpg", result["cooked"])
 
 
+class MetadataLeadImageTests(unittest.TestCase):
+    url = "https://example.org/news/story"
+    image = "https://images.example.org/photo.jpg?id=123&w=1920&h=1080"
+    prose = "Substantive article text with a captioned photograph and relevant reporting. " * 6
+
+    def page(self, *, headline="Article headline", image=None, ref=None, og=None, extra=""):
+        import json
+        data = {"@context": "https://schema.org", "@type": "NewsArticle",
+                "url": ref or self.url, "headline": headline,
+                "image": image if image is not None else [
+                    {"@type": "ImageObject", "url": self.image.replace("1920", "1200")},
+                    {"@type": "ImageObject", "url": self.image.replace("1080", "1200")}]}
+        return (f'<html><head><script type="application/ld+json">{json.dumps(data)}</script>'
+                f'<meta property="og:image" content="{og or self.image}">'
+                f'<meta property="og:image" content="{og or self.image}">{extra}</head>'
+                '<body><header><h1>Article headline</h1></header><div class="story">'
+                '<div class="lazyload-placeholder"></div><div>Photo caption</div>'
+                f'<p>{self.prose}</p></div></body></html>')
+
+    def extract(self, raw, cooked=None):
+        with patch.object(p, "extract_readability", return_value=cooked or f"<p>Photo caption</p><p>{self.prose}</p>"):
+            return p.parse_html(raw,
+                                parser="readability", base_url=self.url)
+
+    def test_metadata_recovers_lazy_photo_from_stored_html(self):
+        raw = p.unpack_raw_html({"raw_html": p.pack_raw_html(self.page().encode()),
+                                 "raw_html_encoding": p.RAW_ENCODING})
+        result = self.extract(raw)
+        self.assertIn("photo.jpg?id=123", result["cooked"])
+        self.assertIn("photo.jpg?id=123", result["markdown"])
+        self.assertIn("Photo caption", result["markdown"])
+        self.assertIn(self.prose.strip(), result["markdown"])
+
+    def test_rejects_ambiguous_or_unrelated_metadata(self):
+        for raw in (self.page(headline="Other headline"), self.page(ref="https://example.org/elsewhere"),
+                    self.page(image=self.image.replace("id=123", "id=999")),
+                    self.page(image=[self.image, "https://images.example.org/other.jpg"]),
+                    self.page(og="https://images.example.org/other.jpg"),
+                    self.page(extra='<meta property="og:image" content="https://images.example.org/other.jpg">'),
+                    self.page().replace("application/ld+json", "application/json")):
+            with self.subTest(raw=raw[:300]):
+                self.assertNotIn("<img", self.extract(raw)["cooked"])
+
+    def test_existing_photo_and_empty_extraction_are_not_replaced(self):
+        cooked = f'<p>{self.prose}</p><img src="https://images.example.org/other.jpg">'
+        result = self.extract(self.page(), cooked)
+        self.assertNotIn("photo.jpg", result["cooked"])
+        self.assertEqual(result["cooked"].count("<img"), 1)
+        self.assertNotIn("<img", self.extract(self.page(), "<p>Short teaser.</p>")["cooked"])
+
+
 class LeadFigureTests(unittest.TestCase):
     def test_guardian_lead_photo_and_caption(self):
         prose = ("This is a substantial article with instructions and a description. "

@@ -1270,6 +1270,92 @@ def generic_lead_figure(article):
     return figure
 
 
+def metadata_lead_image(soup, base_url):
+    """Find a primary article image corroborated by Schema.org and Open Graph.
+
+    Some publishers never put an img in the server-rendered HTML. Do not
+    guess from page-wide thumbnails, social metadata alone or publisher logos.
+    """
+    if not base_url or len(soup.find_all("h1")) != 1:
+        return None
+    heading = " ".join(soup.h1.get_text(" ", strip=True).split())
+    if not heading:
+        return None
+    target = structured_content.identity(base_url, base_url)
+    if not target:
+        return None
+
+    def nodes(value, context=False):
+        if isinstance(value, list):
+            for entry in value:
+                yield from nodes(entry, context)
+        elif isinstance(value, dict):
+            if "@context" in value:
+                context = structured_content.schema_context(value["@context"])
+            if any(structured_content.schema_type(value, kind, context)
+                   for kind in ("Article", "NewsArticle", "BlogPosting")):
+                yield value
+            for key in ("@graph", "mainEntity"):
+                yield from nodes(value.get(key), context)
+
+    matches = {}
+    for script in soup.select('script[type="application/ld+json"]'):
+        try:
+            for node in nodes(json.loads(script.string or script.get_text())):
+                ref = node.get("url") or node.get("mainEntityOfPage")
+                if (structured_content.identity(ref, base_url) == target and
+                        " ".join(structured_content.text_value(node.get("headline")).split()) == heading):
+                    matches[json.dumps(node, sort_keys=True)] = node
+        except (ValueError, RecursionError):
+            continue
+    if len(matches) != 1:
+        return None
+    images = next(iter(matches.values())).get("image")
+    if not isinstance(images, list):
+        images = [images]
+
+    # Ignore only recognized size/format parameters; image proxies can use
+    # other query parameters to identify completely different photographs.
+    resize = {"w", "h", "width", "height", "format", "ffmt", "vtcrop"}
+    def image_key(value):
+        url = structured_content.safe_url(value, base_url)
+        if not url or any(c.isspace() or ord(c) < 32 or c == chr(92) for c in url):
+            return None
+        parts = urlsplit(url)
+        if not parts.path or parts.path == "/":
+            return None
+        query = parse_qs(parts.query, keep_blank_values=True)
+        return (parts.netloc, parts.path,
+                tuple(sorted((k, tuple(v)) for k, v in query.items() if k not in resize)))
+
+    og = {structured_content.safe_url(tag.get("content"), base_url)
+          for tag in soup.select('meta[property="og:image"]')}
+    if len(og) != 1:
+        return None
+    src = next(iter(og))
+    key = image_key(src)
+    if not key:
+        return None
+    if not images or any(image_key(image.get("url") or image.get("contentUrl")
+                                   if isinstance(image, dict) else image) != key
+                         for image in images):
+        return None
+    return src
+
+
+def restore_metadata_lead(cooked, src):
+    """Only supplement a successful prose extraction with no retained photo."""
+    if not src:
+        return cooked
+    soup = BeautifulSoup(cooked, "html.parser")
+    if soup.find(["img", "graphic"]) or len(soup.get_text(" ", strip=True)) < 200:
+        return cooked
+    figure = soup.new_tag("figure")
+    figure.append(soup.new_tag("img", attrs={"src": src, "alt": ""}))
+    (soup.body or soup).insert(0, figure)
+    return str(soup)
+
+
 def restore_figure(cooked, figure_node):
     images = [figure_node] if figure_node.name == "img" else figure_node.find_all("img")
     if len(images) != 1:
@@ -1802,6 +1888,7 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     # Use an HTML parser that closes legacy implicitly closed paragraphs,
     # including nested p tags introduced by older raw-HTML cleanup.
     soup = BeautifulSoup(raw, "lxml")
+    metadata_lead = metadata_lead_image(soup, base_url)
     # Remove common interactive and visually hidden elements before extraction.
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()
@@ -1947,6 +2034,7 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
         cooked = restore_lead_figure(cooked, candidate, lead_figure_selector)
     elif generic_lead is not None:
         cooked = restore_figure(cooked, generic_lead)
+    cooked = restore_metadata_lead(cooked, metadata_lead)
     return cooked_fields(cooked)
 
 
