@@ -24,7 +24,7 @@ from dashboard.discovery import discover
 from dashboard.pdf_export import PAPER, PDFError, pdf_filename, render_pdf
 
 STATIC = Path(__file__).resolve().parent / "static"
-ASSETS = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+ASSETS = {"/": ("index.html", "text/html"), "/mobile": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
           "/app.js": ("app.js", "text/javascript"),
           "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 PROJECTION = {k: 1 for k in ("title", "summary", "sources", "url", "time", "inserted")}
@@ -516,7 +516,7 @@ class DashboardData:
         return result
 
 
-def make_handler(data):
+def make_handler(data, origin=None):
     class Handler(BaseHTTPRequestHandler):
         def respond(self, status, body, mime="application/json", filename=None):
             self.send_response(status)
@@ -538,7 +538,7 @@ def make_handler(data):
             if self.path not in ("/api/sources", "/api/source-action", "/api/opml", "/api/read", "/api/bookmark", "/api/archive", "/api/discover", "/api/pdf"):
                 return self.json(404, {"error": "Not found"})
             # JSON-only same-origin requests; reject cross-site browser writes.
-            if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+            if self.headers.get("Origin") != (origin or "http://" + self.headers.get("Host", "")):
                 return self.json(403, {"error": "Same-origin request required"})
             if self.headers.get_content_type() != "application/json":
                 return self.json(415, {"error": "JSON required"})
@@ -632,13 +632,22 @@ def main(argv=None):
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8788)
     parser.add_argument("--user", default=USER, help="Trusted-LAN read, archive and bookmark profile")
+    parser.add_argument("--origin", help="External origin (scheme and host, optionally a port) for a reverse proxy")
     args = parser.parse_args(argv)
+    if args.origin:
+        try:
+            parts = urlsplit(args.origin)
+            if (not safe_url(args.origin) or parts.path or parts.query or parts.fragment or
+                    parts.port == 0 or args.origin != parts.scheme + "://" + parts.netloc):
+                raise ValueError
+        except ValueError:
+            parser.error("--origin must be an HTTP(S) origin, e.g. https://deck.example.org")
     if not 1 <= args.port <= 65535:
         parser.error("Port must be between 1 and 65535")
     try:
         db = deck.get_database()
         db.command("ping")
-        with ThreadingHTTPServer((args.bind, args.port), make_handler(DashboardData(db, user=args.user))) as server:
+        with ThreadingHTTPServer((args.bind, args.port), make_handler(DashboardData(db, user=args.user), args.origin)) as server:
             print(f"Deck dashboard listening on http://{args.bind}:{args.port}/", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:

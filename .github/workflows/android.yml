@@ -1,0 +1,105 @@
+name: Deck Android
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platforms;android-36 build-tools;35.0.0
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and lint
+        working-directory: android
+        env:
+          DECK_VERSION_CODE: ${{ github.run_number }}
+        run: DECK_VERSION_NAME="1.0.$DECK_VERSION_CODE" ./gradlew --no-daemon lintRelease assembleRelease
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Deck-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: build-tools;35.0.0
+          log-accepted-android-sdk-licenses: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: Deck-unsigned
+      - name: Sign and verify APK
+        env:
+          DECK_KEYSTORE_BASE64: ${{ secrets.DECK_KEYSTORE_BASE64 }}
+          DECK_KEY_PASSWORD: ${{ secrets.DECK_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          deck_keyfile="$(mktemp)"
+          trap 'rm -f "$deck_keyfile"' EXIT
+          if [ -n "$DECK_KEYSTORE_BASE64" ] && [ -n "$DECK_KEY_PASSWORD" ]; then
+            printf '%s' "$DECK_KEYSTORE_BASE64" | base64 --decode > "$deck_keyfile"
+            echo 'DECK_RELEASE_CHANNEL=release' >> "$GITHUB_ENV"
+          elif [ -z "$DECK_KEYSTORE_BASE64" ] && [ -z "$DECK_KEY_PASSWORD" ]; then
+            rm "$deck_keyfile"
+            export DECK_KEY_PASSWORD="$(openssl rand -hex 24)"
+            keytool -genkeypair -keystore "$deck_keyfile" -storetype PKCS12 \
+              -storepass:env DECK_KEY_PASSWORD -alias deck -keyalg RSA -keysize 3072 \
+              -validity 3650 -dname 'CN=Deck preview'
+            echo 'DECK_RELEASE_CHANNEL=preview' >> "$GITHUB_ENV"
+          else
+            echo '::error::Set both Deck signing secrets or leave both unset for preview releases.'
+            exit 1
+          fi
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$deck_keyfile" \
+            --ks-key-alias deck --ks-pass env:DECK_KEY_PASSWORD --out Deck.apk app-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose Deck.apk
+          sha256sum Deck.apk > Deck.apk.sha256
+      - name: Publish on GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          deck_tag="deck-android-${GITHUB_SHA:0:12}"
+          if gh release view "$deck_tag" >/dev/null 2>&1; then
+            echo "Deck release $deck_tag already exists."
+            exit 0
+          fi
+          deck_flags=(--latest)
+          if [ "$DECK_RELEASE_CHANNEL" = preview ]; then
+            deck_flags=(--prerelease)
+            printf '%s\n' 'Installable preview APK. Each preview has its own signing key, so updating from another preview requires uninstalling it first.' > release-notes.md
+          else
+            printf '%s\n' 'Signed, installable Deck APK.' > release-notes.md
+          fi
+          printf '\n%s\n' 'Update the Deck dashboard to this revision and connect the app to your dashboard over LAN or VPN.' >> release-notes.md
+          gh release create "$deck_tag" Deck.apk Deck.apk.sha256 "${deck_flags[@]}" \
+            --target "$GITHUB_SHA" --title "Deck Android (${GITHUB_SHA:0:12})" \
+            --notes-file release-notes.md

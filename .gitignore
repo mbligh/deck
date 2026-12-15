@@ -3,3 +3,8 @@ __pycache__/
 .env
 
 exports/
+
+/android/.gradle/
+/android/.idea/
+/android/local.properties
+/android/**/build/

@@ -3,6 +3,75 @@ const deck = document.querySelector("#deck");
 const sources = document.querySelector("#sources");
 const articles = document.querySelector("#articles");
 const reader = document.querySelector("#reader");
+const mobile = typeof window !== "undefined" && window.location?.pathname === "/mobile";
+let androidPort;
+
+function showMobilePane(pane, focus = true) {
+    if (!mobile) return;
+    deck.dataset.pane = pane;
+    const reading = pane === "reader";
+    document.querySelector("#mobile-back").hidden = pane === "sources";
+    document.querySelector("#mobile-previous").hidden = !reading;
+    document.querySelector("#mobile-next").hidden = !reading;
+    document.querySelector("#mobile-reload").hidden = reading;
+    if (pane === "articles" || reading) {
+        document.querySelector("#mobile-title").textContent =
+            selectedSource?.querySelector(".source-label").textContent || "Articles";
+    } else {
+        document.querySelector("#mobile-title").textContent = "Deck";
+    }
+    if (focus) document.getElementById(pane).focus({preventScroll: true});
+}
+
+function mobileBack() {
+    const dialog = document.querySelector("dialog[open]");
+    if (dialog) { dialog.close(); return true; }
+    if (sourceMenu) { closeSourceMenu(); return true; }
+    const menu = sources.querySelector(".source-toolbar details[open]");
+    if (menu) { menu.open = false; return true; }
+    if (deck.dataset.pane === "sources") return false;
+    const fromReader = deck.dataset.pane === "reader";
+    showMobilePane(fromReader ? "articles" : "sources");
+    const button = fromReader ? selectedItem?.querySelector(".item-open") : selectedSource;
+    button?.focus({preventScroll: true});
+    button?.scrollIntoView({block: "nearest"});
+    return true;
+}
+
+function setupMobile() {
+    deck.classList.add("mobile");
+    document.querySelector("#mobile-toolbar").hidden = false;
+    for (const pane of [sources, articles, reader]) pane.tabIndex = -1;
+    document.querySelector("#mobile-back").onclick = mobileBack;
+    document.querySelector("#mobile-previous").onclick = () => navigateArticle(-1);
+    document.querySelector("#mobile-next").onclick = () => navigateArticle(1);
+    const reload = document.querySelector("#mobile-reload");
+    reload.onclick = async () => {
+        reload.disabled = true;
+        try { await loadSources(null, true); }
+        catch (err) { window.alert(err.message); }
+        finally { reload.disabled = false; }
+    };
+    window.addEventListener("message", e => {
+        if (e.data !== "deck-android" || e.ports.length !== 1 || androidPort) return;
+        androidPort = e.ports[0];
+        const settings = document.querySelector("#mobile-settings");
+        settings.hidden = false;
+        settings.onclick = () => androidAction({action: "settings"});
+    });
+    reader.addEventListener("click", e => {
+        const link = e.target.closest("a[href]");
+        if (androidPort && link) {
+            e.preventDefault();
+            androidAction({action: "open", url: link.href});
+        }
+    });
+    showMobilePane("sources", false);
+}
+
+function androidAction(action) {
+    androidPort.postMessage(JSON.stringify(action));
+}
 function element(tag, text, cls) {
     const el = document.createElement(tag);
     if (text != null) el.textContent = text;
@@ -198,7 +267,8 @@ async function archiveArticle(id, archived) {
         const next = rows[index + 1] || rows[index - 1];
         if (next) {
             selectItem(next);
-            loadDetail(next.articleId, false);
+            if (!mobile || deck.dataset.pane === "reader")
+                loadDetail(next.articleId, false);
             next.scrollIntoView?.({block: "nearest", inline: "nearest"});
         } else {
             // Reload the current feed first: there may be another page or
@@ -207,8 +277,11 @@ async function archiveArticle(id, archived) {
             const pending = loadList();
             const version = listVersion;
             const first = await pending;
-            if (first === null && version === listVersion && viewMode === "unarchived")
-                await advanceFeed(false, true);
+            if (first === null && version === listVersion && viewMode === "unarchived") {
+                const next = await advanceFeed(false, true);
+                if (mobile && !next && deck.dataset.pane === "reader" && !selectedItem)
+                    showMobilePane("articles");
+            }
         }
     } catch (_) {} finally {
         pendingArchives.delete(id);
@@ -369,11 +442,26 @@ function showSourceMenu(e, id, currentSection, folderNames = null, folderName = 
     menu.style.top = Math.max(0, Math.min(e.clientY, innerHeight - menu.offsetHeight)) + 'px';
 }
 
+function sourceMenuButton(label, open) {
+    const button = element("button", "⋯", "source-actions");
+    button.setAttribute("aria-label", "Actions for " + label);
+    button.onclick = e => {
+        e.stopPropagation();
+        const anchor = button.getBoundingClientRect();
+        open({clientX: anchor.left, clientY: anchor.bottom, preventDefault() {}});
+    };
+    return button;
+}
+
 function sourceButton(label, count, names) {
     const b = element("button", null, "source");
     b.append(element("span", label, "source-label"), element("span", count, "count"));
     b.sourceNames = names;
-    b.onclick = () => selectSource(b);
+    b.onclick = () => {
+        const pending = selectSource(b);
+        showMobilePane("articles");
+        return pending;
+    };
     return b;
 }
 function selectSource(button, markFirst = false) {
@@ -381,6 +469,7 @@ function selectSource(button, markFirst = false) {
     selectedSource = button;
     button.classList.add("selected");
     filter = button.sourceNames;
+    if (mobile) showMobilePane(deck.dataset.pane, false);
     return loadList(false, markFirst);
 }
 let adding = false;
@@ -488,7 +577,13 @@ function addSourceControl() {
     const exportLink = element("a", "Export OPML");
     exportLink.href = "/api/opml";
     exportLink.download = "deck.opml";
-    exportLink.onclick = () => { menu.open = false; };
+    exportLink.onclick = e => {
+        menu.open = false;
+        if (androidPort) {
+            e.preventDefault();
+            androidAction({action: "opml"});
+        }
+    };
     const input = element("input");
     input.type = "file";
     input.accept = ".opml,.xml,text/xml,application/xml";
@@ -689,6 +784,10 @@ async function loadSources(selectName = null, reload = false) {
             const names = group.sources.map(s => s.id);
             summary.oncontextmenu = e => showSourceMenu(e, group.id, null, names, group.name);
             folder.append(summary);
+            if (mobile && group.id != null) {
+                folder.classList.add("has-actions");
+                folder.append(sourceMenuButton(group.name, summary.oncontextmenu));
+            }
             const groupButton = sourceButton("All " + group.name.toLowerCase(), "", names);
             groupButton.folderId = group.id;
             groupButton.oncontextmenu = e => showSourceMenu(e, group.id, null, names, group.name);
@@ -698,13 +797,23 @@ async function loadSources(selectName = null, reload = false) {
                 const b = sourceButton(s.name, viewCount(s), [s.id]);
                 b.dataset.feed = "";
                 b.oncontextmenu = e => showSourceMenu(e, s.id, group.name);
-                folder.append(b);
+                if (mobile) {
+                    const row = element("div", null, "source-row");
+                    row.append(b, sourceMenuButton(s.name, b.oncontextmenu));
+                    folder.append(row);
+                } else folder.append(b);
                 if (s.id === selectName || (!selectName && !previousFolder && previous.length === 1 && previous[0] === s.id)) preferred = b;
             }
             sources.append(folder);
         }
         updateVisibility();
-        if (selectName || reload || !selectedSource) preferred.click();
+        if (mobile && (selectName || reload || !selectedSource)) {
+            if (selectName) showMobilePane("articles");
+            if (!selectedSource && !selectName && !reload) {
+                selectedSource = preferred;
+                preferred.classList.add("selected");
+            } else await selectSource(preferred);
+        } else if (selectName || reload || !selectedSource) preferred.click();
         else {
             selectedSource = preferred;
             selectedSource.classList.add("selected");
@@ -712,7 +821,7 @@ async function loadSources(selectName = null, reload = false) {
     } catch (err) {
         if (!sources.querySelector(".add-source")) {
             message(sources, "Cannot load sources: " + err.message);
-            loadList();
+            if (!mobile) loadList();
         } else { throw err; }
     }
 }
@@ -732,6 +841,7 @@ function articleRow(a) {
     b.inPrefix = true;
     b.onclick = () => {
         selectItem(b);
+        showMobilePane("reader");
         loadDetail(a.id, true);
     };
     return b;
@@ -801,7 +911,8 @@ async function refreshArticles() {
         else if (!data.more && more) more.remove();
         if (!selectedItem && incoming.length) {
             selectItem(incoming[0]);
-            loadDetail(incoming[0].articleId, false);
+            if (!mobile || deck.dataset.pane === "reader")
+                loadDetail(incoming[0].articleId, false);
         }
     } catch (_) {
         // A transient DB/network failure must not clear the currently open article.
@@ -857,7 +968,8 @@ async function loadList(append = false, markFirst = false) {
         if (data.more) articles.append(moreButton());
         if (!append && first) {
             selectItem(first);
-            loadDetail(first.articleId, markFirst);
+            if (!mobile || deck.dataset.pane === "reader")
+                loadDetail(first.articleId, markFirst);
         }
         return first || null;
     } catch (err) {
@@ -926,7 +1038,10 @@ function exportControls(article) {
                 Promise.allSettled(images.map(image => image.decode?.())),
                 new Promise(resolve => setTimeout(resolve, 5000))
             ]);
-            if (reader.contains(toolbar)) window.print();
+            if (reader.contains(toolbar)) {
+                if (androidPort) androidAction({action: "print", title: article.title});
+                else window.print();
+            }
         } finally { print.disabled = false; }
     };
     const save = element("button", "Save", "export-button");
@@ -947,11 +1062,16 @@ function exportControls(article) {
     paper.value = ["auto", "Letter", "A4"].includes(preference) ? preference : "auto";
     paper.onchange = () => { try { localStorage.setItem("deck-pdf-paper", paper.value); } catch (_) {} };
     save.onclick = async () => {
+        const paperSize = paper.value === "auto" ? automatic : paper.value;
+        if (androidPort) {
+            androidAction({action: "pdf", id: article.id, title: article.title, paper: paperSize});
+            return;
+        }
         save.disabled = true;
         try {
             const response = await fetch("/api/pdf", {method:"POST",
                 headers:{"Content-Type":"application/json"},
-                body:JSON.stringify({id:article.id, paper:paper.value === "auto" ? automatic : paper.value})});
+                body:JSON.stringify({id:article.id, paper:paperSize})});
             if (!response.ok) {
                 const result = await response.json();
                 throw new Error(result.error || "HTTP " + response.status);
@@ -1080,7 +1200,7 @@ async function advanceFeed(markFirst = true, preserveSection = false) {
             button.scrollIntoView({block: "nearest", inline: "nearest"});
             // A stale sidebar count can point at an empty list. Continue past it,
             // but stop on a failed request rather than silently skipping articles.
-            if (first !== null) return;
+            if (first !== null) return first;
         }
     } finally {
         crossingFeed = false;
@@ -1092,15 +1212,19 @@ document.addEventListener("keydown", async e => {
     if (!archive && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
         e.target.closest("dialog, .source-menu, input, textarea, select, [contenteditable=true]")) return;
+    if (mobile && deck.dataset.pane !== "reader") return;
     e.preventDefault();
     if (loadingList || crossingFeed) return;
     if (archive) {
         if (!e.repeat && selectedItem && !selectedItem.archived) await archiveArticle(selectedItem.articleId, true);
         return;
     }
+    await navigateArticle(e.key === "ArrowDown" ? 1 : -1);
+});
+async function navigateArticle(direction) {
+    if (loadingList || crossingFeed) return;
     const items = Array.from(articles.querySelectorAll(".item"));
     const index = items.indexOf(selectedItem);
-    const direction = e.key === "ArrowDown" ? 1 : -1;
     let nextIndex = index < 0 ? 0 : index + direction;
     while (items[nextIndex]?.hidden) nextIndex += direction;
     const next = items[nextIndex];
@@ -1110,7 +1234,7 @@ document.addEventListener("keydown", async e => {
     };
     if (next) {
         select(next);
-    } else if (e.key === "ArrowDown") {
+    } else if (direction > 0) {
         const more = articles.querySelector(".more");
         if (more) {
             const version = listVersion;
@@ -1123,7 +1247,7 @@ document.addEventListener("keydown", async e => {
         }
         await advanceFeed();
     }
-});
+}
 function resize(pane, width) {
     const left = sources.getBoundingClientRect().width;
     const mid = articles.getBoundingClientRect().width;
@@ -1158,6 +1282,7 @@ for (const splitter of document.querySelectorAll(".split")) {
         resize(pane, target.getBoundingClientRect().width + (e.key === "ArrowLeft" ? -16 : 16));
     });
 }
+if (mobile) setupMobile();
 if (typeof setInterval === "function") setInterval(refreshArticles, REFRESH_INTERVAL);
 loadSources();
 

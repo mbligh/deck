@@ -139,3 +139,36 @@ a { color: #86b9eb; }
     .content td, .content th { overflow-wrap: anywhere; }
     .content a, .reader-inner a { color: #174a76; }
 }
+
+/* Dedicated phone layout, also used at landscape and tablet widths in the app. */
+@media screen {
+    #deck.mobile { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden; font-size: 16px; }
+    .mobile > .split, .mobile > #sources, .mobile > #articles, .mobile > #reader { display: none; }
+    .mobile[data-pane="sources"] > #sources,
+    .mobile[data-pane="articles"] > #articles,
+    .mobile[data-pane="reader"] > #reader { display: block; outline: none; }
+    #mobile-toolbar:not([hidden]) { display: flex; align-items: center; color: #eef5ff; background: #1b1e22; border-bottom: 1px solid var(--edge); padding: 4px 8px; }
+    #mobile-toolbar h1 { flex: 1; min-width: 0; margin: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 18px; }
+    #mobile-toolbar button { min-width: 44px; min-height: 44px; font-size: 22px; text-align: center; }
+    .mobile .add-source { position: sticky; top: 0; z-index: 1; background: #1b1e22; }
+    .mobile .source, .mobile .feed-folder > summary { min-height: 48px; padding: 12px 16px; border-bottom: 1px solid var(--edge); }
+    .mobile .feed-folder > summary { font-size: 15px; }
+    .mobile .feed-folder { position: relative; }
+    .mobile .feed-folder.has-actions > summary { padding-right: 60px; }
+    .mobile .feed-folder > .source-actions { position: absolute; top: 0; right: 0; }
+    .mobile .source-row { display: flex; }
+    .mobile .source-row:has(.source[hidden]) { display: none; }
+    .mobile .source-actions { min-width: 48px; text-align: center; font-size: 24px; border-bottom: 1px solid var(--edge); }
+    .mobile .source-row .source { padding-left: 28px; }
+    .mobile .source-toolbar button, .mobile .source-toolbar summary,
+    .mobile .source-toolbar .opml-options a { min-height: 44px; padding: 10px 12px; }
+    .mobile .item-open { min-height: 62px; padding: 12px 16px; }
+    .mobile .item-title { font-size: 16px; }
+    .mobile .item .meta, .mobile .reader-inner > .meta { font-size: 13px; }
+    .mobile .bookmark-toggle { min-width: 44px; min-height: 44px; }
+    .mobile .reader-inner { max-width: 760px; margin: auto; padding: 18px 16px 24px; }
+    .mobile .reader-inner > h1 { font-size: 26px; }
+    .mobile .export-button, .mobile .pdf-paper, .mobile .read-toggle, .mobile .archive-toggle { min-height: 44px; }
+    body:has(#deck.mobile) .source-menu button { min-height: 44px; }
+}
+@media print { #mobile-toolbar { display: none !important; } }

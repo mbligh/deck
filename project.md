@@ -49,7 +49,8 @@ RSS/Atom / custom source
 | `deck_dashboard`, `dashboard/server.py` | Native Python ThreadingHTTPServer, JSON API, HTML sanitization, subscription mutations |
 | `dashboard/read_state.py` | Shared compact per-user/per-source read and archive sequence ranges |
 | `dashboard/discovery.py` | Feed URL autodiscovery and external feed-directory search |
-| `dashboard/static/` | Static index.html, style.css, app.js, and red mixer-slider SVG favicon |
+| `dashboard/static/` | Shared browser UI with three-pane desktop and full-screen mobile layouts |
+| `android/` | Android app with server setup, full-screen Deck screens, system Back, browser links, file pickers and printing |
 | `metadata/sites.json` | Site throttling and exact-host parser overrides; identical configuration required across workers |
 | `article_parsers.py`, `readability_extract.js` | Configurable extractor selection; offline Node/JSDOM invocation of pinned Mozilla Readability |
 | `metadata/sources`, historical data/metadata exports | Legacy migration/reference material, **not** the active source registry |
@@ -353,6 +354,48 @@ Run `./deck_dashboard` (default http://127.0.0.1:8788/) or use --bind and
 defaults to mbligh (use --user to select a separate trusted-LAN profile; this is not authentication). The service makes outbound requests to user-supplied
 feeds. **Never expose it publicly.** Mutating browser requests are same-origin
 JSON POSTs, with bounded request size.
+
+### Android
+
+The Android app connects to the same dashboard over a trusted LAN or VPN.
+Install `Deck.apk` from [GitHub releases](https://github.com/mbligh/deck/releases),
+update the server to a revision that serves `/mobile`, and enter its dashboard
+address in the app (for example, `http://slagg:8788` or its LAN IP). The server
+keeps the same Atlas-backed read history, archives, bookmarks and subscriptions
+for the web and Android clients using the same dashboard process/profile. The
+app requires a server connection.
+
+On Android, the dark mobile layout shows feeds, the article list or the reader
+one at a time, including in landscape. Back returns to the list or feeds.
+Previous/next buttons move through articles. Feed and folder controls are
+available through the ellipsis buttons. Feed discovery, OPML, view filters and
+source health use the same dashboard code as desktop. Links in articles open
+in the system browser. The app uses Android's printing and file pickers.
+Save uses the dashboard's PDF exporter and paper-size setting.
+
+The app opens only the selected dashboard's `/mobile` page in its WebView.
+Android actions use a message channel scoped to that page's origin. HTTP is
+available for the LAN/VPN dashboard. With a TLS reverse proxy, use its external
+address in the app and run the backend with, for example,
+`--origin https://deck.example.org` so same-origin JSON POSTs match the browser
+origin. The app uses Android's normal TLS certificate validation.
+
+Build locally with Android SDK 36 and a JDK 17-compatible Gradle environment.
+
+```sh
+cd android
+./gradlew lintRelease assembleDebug
+```
+
+GitHub Actions builds every push to `main` and publishes the signed APK to a
+release tagged by commit. For in-place upgrades, configure
+`DECK_KEYSTORE_BASE64` (base64 of a PKCS#12 keystore with alias `deck`) and
+`DECK_KEY_PASSWORD` (keystore and key password) as repository secrets.
+Without those secrets, every push publishes an individually signed preview.
+Switching from one preview to another requires uninstalling the earlier APK.
+Deck's server-side state is shared across installs.
+
+### Desktop and shared dashboard behavior
 
 - Dark compact full-viewport three-pane layout: folder/source tree, article
   list, reader. Defaults are 1/6, 1/3 and 1/2 of available width, with draggable

@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Deck</string>
+    <string name="retry">Retry</string>
+    <style name="DeckTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#151719</item>
+        <item name="android:colorAccent">#A6C9E8</item>
+        <item name="android:statusBarColor">#151719</item>
+        <item name="android:navigationBarColor">#151719</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

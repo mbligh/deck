@@ -4,6 +4,14 @@
 <title>Deck</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
 <body>
 <main id="deck">
+<header id="mobile-toolbar" hidden>
+    <button type="button" id="mobile-back" aria-label="Back" hidden>←</button>
+    <h1 id="mobile-title">Deck</h1>
+    <button type="button" id="mobile-previous" aria-label="Previous article" hidden>↑</button>
+    <button type="button" id="mobile-next" aria-label="Next article" hidden>↓</button>
+    <button type="button" id="mobile-reload" aria-label="Refresh feeds and articles">↻</button>
+    <button type="button" id="mobile-settings" aria-label="Server settings" hidden>⚙</button>
+</header>
 <nav id="sources" aria-label="Sources"><div class="message">Loading sources…</div></nav>
 <div class="split" tabindex="0" role="separator" aria-label="Resize sources" aria-orientation="vertical" data-pane="sources"></div>
 <section id="articles" aria-label="Articles"><div class="message">Loading articles…</div></section>

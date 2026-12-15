@@ -1,0 +1,21 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+android {
+    namespace 'org.mbligh.deck'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'org.mbligh.deck'
+        minSdk 26
+        targetSdk 36
+        versionCode = (System.getenv('DECK_VERSION_CODE') ?: '1').toInteger()
+        versionName = System.getenv('DECK_VERSION_NAME') ?: '1.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

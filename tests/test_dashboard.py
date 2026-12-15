@@ -458,6 +458,9 @@ class DashboardTest(unittest.TestCase):
                     self.assertIn(b'id="deck"', page)
                     self.assertIn(b'href="/favicon.svg"', page)
                     self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
+                with urlopen(base + "/mobile") as response:
+                    self.assertIn(b'id="mobile-toolbar"', response.read())
+                    self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
                 with urlopen(base + "/favicon.svg") as response:
                     self.assertEqual(response.headers.get_content_type(), "image/svg+xml")
                     self.assertIn(b"<svg", response.read())
