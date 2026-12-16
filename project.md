@@ -401,6 +401,9 @@ Deck's server-side state is shared across installs.
   list, reader. Defaults are 1/6, 1/3 and 1/2 of available width, with draggable
   and keyboard-adjustable dividers, independently scrolling panes, 18px
   system sans-serif article text, no global header/footer.
+- The hamburger menu sets the reader width from 25% to 100% of the pane.
+  The default is 100%. Narrower settings center the article with black side
+  gutters. The browser stores the preference locally for screen reading.
 - Only download.status=succeeded articles are visible, even if parsing failed.
   Lists are newest publication first with insertion time and ID tie-breakers;
   500 items per page, then Load More. All articles and each folder/source

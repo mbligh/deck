@@ -494,6 +494,35 @@ function chooseFeed(feeds, warnings) {
     });
 }
 
+function readerWidthControl() {
+    const label = element("label", "Reader width", "reader-width");
+    const input = element("input");
+    input.type = "number";
+    input.min = "25";
+    input.max = "100";
+    input.required = true;
+    input.setAttribute("aria-label", "Reader width (%)");
+    label.append(input, element("span", "%"));
+
+    const key = "deck-reader-width";
+    let savedWidth = "100";
+    try { input.value = localStorage.getItem(key) || "100"; } catch (_) {}
+    if (input.value && input.checkValidity()) savedWidth = input.value;
+    input.value = savedWidth;
+    const apply = () => reader.style.setProperty("--reader-width", input.valueAsNumber + "%");
+    if (savedWidth !== "100") apply();
+    input.onchange = () => {
+        if (!input.checkValidity()) {
+            input.value = savedWidth;
+            return;
+        }
+        savedWidth = input.value;
+        apply();
+        try { localStorage.setItem(key, savedWidth); } catch (_) {}
+    };
+    return label;
+}
+
 function addSourceControl() {
     const box = element("div", null, "add-source");
     const button = element("button", "+", "source-add-button");
@@ -633,7 +662,7 @@ function addSourceControl() {
     viewMenu.append(viewToggle, viewOptions);
     const healthButton = element("button", "Source Health…");
     healthButton.onclick = () => { menu.open = false; showSourceHealth(); };
-    options.append(importButton, exportLink, markAll, healthButton);
+    options.append(importButton, exportLink, markAll, healthButton, readerWidthControl());
     menu.append(toggle, options);
     toolbar.append(button, viewMenu, menu, input);
     box.append(toolbar);
