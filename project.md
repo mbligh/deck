@@ -772,3 +772,7 @@ read/archive/bookmark records are unchanged. Duplicate URLs and concurrent subsc
 changes are reported instead of overwritten. Failed URLs are retained and
 the command exits nonzero if any endpoints fail or conflict. Old endpoint
 health telemetry remains historical; subsequent indexing records the new URL.
+
+### Serious Eats recipe images
+
+Deck simplifies single-photo mntl-sc-block-image figures before extraction and unwraps recipe introductions when followed by directions so Readability keeps both the essay and illustrated steps. Reparse stored articles to apply this change.

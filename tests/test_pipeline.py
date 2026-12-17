@@ -651,6 +651,28 @@ class YouTubeTests(unittest.TestCase):
 
 
 class WrappedImageTests(unittest.TestCase):
+    def test_recipe_intro_and_step_photos(self):
+        raw = f"""<main><article>
+          <div class="mm-recipes-intro"><div class="mm-recipes-intro__content">
+            <p>{"A long introduction explaining the frying technique. " * 6}</p>
+            <figure class="mntl-sc-block-image"><div class="figure-media">
+              <div class="img-placeholder"><img data-src="/dish.jpg"></div></div>
+              <figcaption>Photo credit</figcaption></figure>
+          </div></div>
+          <div class="mm-recipes-steps"><ol><li>Fry chicken.
+            <figure class="mntl-sc-block-image"><div><img data-src="/step.jpg"></div>
+              <figcaption>Step credit</figcaption></figure></li></ol></div>
+          <div class="recipe-ugc-threaded-wrapper">Loading shell</div>
+        </article></main>"""
+        with patch.object(p, "extract_readability", side_effect=lambda html, url: html):
+            result = p.parse_html(raw, base_url="https://example.org/recipe", parser="readability")
+        cooked = p.BeautifulSoup(result["cooked"], "html.parser")
+        self.assertFalse(cooked.select(".mm-recipes-intro, .img-placeholder, figure"))
+        self.assertEqual([img["src"] for img in cooked.select("p > img")],
+                         ["https://example.org/dish.jpg", "https://example.org/step.jpg"])
+        self.assertIn("Photo credit", result["markdown"])
+        self.assertNotIn("Loading shell", result["markdown"])
+
     def test_wrapped_article_photos_survive_extraction(self):
         text = ("This is an article about preparing a dessert with a few simple "
                 "ingredients. The instructions describe each step of the process. "

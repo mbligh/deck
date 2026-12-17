@@ -2033,6 +2033,15 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
     normalize_paragraphs(soup)
     normalize_mixed_paragraphs(soup)
     candidate = primary_article(soup)
+    if candidate is not None:
+        normalize_inline_figures(candidate, "figure.mntl-sc-block-image")
+        # Readability otherwise selects only the essay and drops the recipe.
+        for intro in candidate.select(".mm-recipes-intro:has(~ .mm-recipes-steps)"):
+            for content in intro.select(".mm-recipes-intro__content"):
+                content.unwrap()
+            intro.unwrap()
+        for comments in candidate.select(".recipe-ugc-threaded-wrapper"):
+            comments.decompose()
     generic_lead = generic_lead_figure(candidate) if candidate is not None and not lead_figure_selector else None
     captions = normalize_substack_figures(soup)
     npr_aliases = {}
