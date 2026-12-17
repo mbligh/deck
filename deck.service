@@ -1,0 +1,18 @@
+[Unit]
+Description=Deck dashboard
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/home/mbligh/deck
+
+[Service]
+User=mbligh
+WorkingDirectory=/home/mbligh/deck
+Environment=DECK_HOST=0.0.0.0 DECK_PORT=8788
+EnvironmentFile=-/etc/default/deck
+ExecStart=/usr/bin/python3 -u /home/mbligh/deck/deck_dashboard --bind ${DECK_HOST} --port ${DECK_PORT}
+Restart=on-failure
+RestartSec=15
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
