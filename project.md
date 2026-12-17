@@ -336,7 +336,7 @@ articles are unchanged until explicitly reparsed.
 | F1Technical | Bare and www hostnames use the same standard curl transport and default user agent |
 | Tom’s Hardware | Keep direct news article body paragraphs marked `kiosq-b` even when the template sets `aria-hidden`; continue filtering hidden controls and labels |
 | Slashdot | Isolate a unique article div.p story body and use shared normalization; fall back for unusual layouts |
-| The Register | Prefer primary article, use unique main article .bodytext fallback; avoid extracting the homepage/recommendations |
+| The Register | Skip `sponsored-` article slugs with or without a trailing numeric ID before queueing. Prefer primary article, use unique main article .bodytext fallback; avoid extracting the homepage/recommendations |
 | Guardian | Recover missing unique lead figure from explicitly marked article media, preserving caption/credit |
 | Wired | Recover lead image and normalize inline asset figures; reject paths ending in -coupon(s), -promo-code(s), -coupon-code(s), -discount-code(s), ignoring case/query/trailing slash; exclude explicit commercial RSS categories, subjects and keywords before queueing (not all Gear articles) |
 | Ars Technica | Join explicitly marked post-content sections across ad/column wrappers before extraction; restore the unique intro-image lead and credit from the header (including lightboxes), exclude hidden responsive duplicates, normalize inline lightbox figures and explicitly labelled multi-photo gallery blocks with identical responsive caption duplicates, and exclude author/recommendation cards |
