@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+cd /home/mbligh/deck
+if [ "$(id -u)" != 0 ] || [ "$(id -u mbligh)" = 0 ]; then
+    echo 'Run as root with a non-root mbligh account available' >&2
+    exit 1
+fi
+for path in ./deck_dashboard /home/mbligh/.mongodb/deck; do
+    if ! runuser -u mbligh -- test -r "$path"; then
+        echo "mbligh cannot read $path" >&2
+        exit 1
+    fi
+done
+if [ -d /run/systemd/system ]; then
+    install -m 0644 deck.service /etc/systemd/system/deck.service
+    systemctl daemon-reload
+    systemctl enable deck.service
+else
+    install -m 0755 init.d/deck /etc/init.d/deck
+    update-rc.d deck defaults
+    update-rc.d deck enable
+fi
+service deck restart
