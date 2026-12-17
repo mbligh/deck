@@ -349,6 +349,25 @@ articles are unchanged until explicitly reparsed.
 
 ## Frontend and API
 
+### Dashboard service
+
+On slagg, stop any foreground dashboard first. From /home/mbligh/deck
+run `sudo sh ./install-service` to install, enable at boot and start or
+restart the dashboard as mbligh. Use `sudo service deck start`,
+`sudo service deck stop`, `sudo service deck restart` and
+`sudo service deck status`. Restart after pulling dashboard code.
+Rerun the installer after changes to the service definitions.
+
+The service listens on 0.0.0.0 port 8788 for trusted LAN/VPN use only.
+Set DECK_HOST=127.0.0.1 or DECK_PORT=8788 in /etc/default/deck to
+override the address or port, then restart. Keep indexing and downloads
+in cron. On systemd, deck.service retries failures after 15 seconds
+and logs to `journalctl -u deck`. On SysV, init.d/deck uses
+start-stop-daemon and /var/log/deck.log. If Atlas is unavailable at
+startup on SysV, start the service again once connectivity returns.
+
+### Foreground dashboard
+
 Run `./deck_dashboard` (default http://127.0.0.1:8788/) or use --bind and
 --port for a trusted LAN. No authentication or TLS; read-state user is
 defaults to mbligh (use --user to select a separate trusted-LAN profile; this is not authentication). The service makes outbound requests to user-supplied
