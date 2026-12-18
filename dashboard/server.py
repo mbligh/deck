@@ -214,11 +214,13 @@ class DashboardData:
     def sources(self, *, snapshot=None, configured=None):
         configured = deck.configured_sources(self.db) if configured is None else configured
         active = {source.id for source in configured}
+        excluded = self.excluded_sources()
         with self.read_lock if snapshot is None else nullcontext():
             rows, states, bookmarks, archives = snapshot if snapshot is not None else self.state_snapshot()
             counts, all_counts, bookmark_counts, unarchived_counts = {}, {}, {}, {}
             archived = dict.fromkeys(("count", "all_count", "bookmark_count", "unarchived_count"), 0)
             overlap = archived.copy()
+            included_overlap = archived.copy()
             for row in rows:
                 names = active.intersection(row.get("sources", []))
                 bookmarked = row["_id"] in bookmarks
@@ -229,6 +231,14 @@ class DashboardData:
                 # memberships for the tooltip and unsubscribed bookmarks.
                 breakdown = archived if not names else overlap
                 extra = 1 if not names else len(names) - 1
+                included_extra = max(0, len(names - excluded) - 1)
+                included_overlap["all_count"] += included_extra
+                if bookmarked:
+                    included_overlap["bookmark_count"] += included_extra
+                if is_unread:
+                    included_overlap["count"] += included_extra
+                if is_unarchived:
+                    included_overlap["unarchived_count"] += included_extra
                 breakdown["all_count"] += extra
                 if bookmarked:
                     breakdown["bookmark_count"] += extra
@@ -245,7 +255,6 @@ class DashboardData:
                     if is_unarchived:
                         unarchived_counts[name] = unarchived_counts.get(name, 0) + 1
         folders = list(self.db.folders.find())
-        excluded = self.excluded_sources()
         direct = {r["_id"] for r in self.db.subscriptions.find({"exclude_from_all": True})}
         groups = {r["_id"]: {"id": r["_id"], "name": r["name"], "sources": [],
                              "exclude_from_all": bool(r.get("exclude_from_all"))} for r in folders}
@@ -263,7 +272,7 @@ class DashboardData:
                 "total_bookmarked": sum(bookmark_counts.values()) + archived["bookmark_count"],
                 "total_unarchived": sum(v for k, v in unarchived_counts.items() if k not in excluded),
                 "groups": order,
-                "archived": archived, "overlap": overlap,
+                "archived": archived, "overlap": overlap, "included_overlap": included_overlap,
                 "sections": [g["name"] for g in order],
                 "source_names": catalog.source_names(self.db),
                 "rss_sources": [source.id for source in configured

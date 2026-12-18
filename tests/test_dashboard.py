@@ -61,6 +61,7 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(self.data.sources()["total"], memberships)
 
         verify_global(ids, 4)
+        self.assertEqual(self.data.sources()["included_overlap"]["all_count"], 1)
         self.assertFalse(next(s for g in self.data.sources()["groups"]
                               for s in g["sources"] if s["id"] == 1)["exclude_from_all"])
 
@@ -72,6 +73,7 @@ class DashboardTest(unittest.TestCase):
         self.data.change_read({"id": str(self.id), "read": False})
         self.data.change_read({"id": str(two), "read": False})
         verify_global({str(self.id), str(two)}, 2)
+        self.assertEqual(self.data.sources()["included_overlap"]["all_count"], 0)
         self.assertEqual({r["id"] for r in self.data.list([1], 0, view="all")["articles"]},
                          {str(self.id), str(one)})
         self.assertEqual({r["id"] for r in self.data.list([], 0, view="bookmarked")["articles"]},

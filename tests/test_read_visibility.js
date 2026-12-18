@@ -553,3 +553,17 @@ test("PDF defaults use the browser locale, and export controls offer override", 
     assert.equal(toolbar.children[1].textContent,"Save");
     assert.deepEqual(toolbar.children[2].children.map(option=>option.value),["auto","Letter","A4"]);
 });
+
+test("All articles tooltip uses included overlap but Bookmarked keeps all-source overlap", () => {
+    const {context} = setup();
+    const data = {total:2, total_all:3, total_unarchived:3, total_bookmarked:4,
+        groups:[{exclude_from_all:true,sources:[{exclude_from_all:false}]}],
+        overlap:{count:3, all_count:3, unarchived_count:3, bookmark_count:2},
+        included_overlap:{count:1, all_count:1, unarchived_count:1, bookmark_count:0},
+        archived:{count:0, all_count:0, unarchived_count:0, bookmark_count:0}};
+    context.fixtureCounts = data;
+    vm.runInContext('viewMode = "all"', context);
+    assert.match(vm.runInContext('totalCountTitle(fixtureCounts)', context), /2 unique articles; 1 shared feed membership/);
+    vm.runInContext('viewMode = "bookmarked"', context);
+    assert.match(vm.runInContext('totalCountTitle(fixtureCounts)', context), /2 shared feed memberships/);
+});

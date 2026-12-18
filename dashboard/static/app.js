@@ -128,7 +128,7 @@ function viewTotal(data) {
 }
 function totalCountTitle(data) {
     const archived = viewCount(data.archived || {}) || 0;
-    const overlap = data.groups.some(g => g.exclude_from_all || g.sources.some(s => s.exclude_from_all)) && viewMode !== "bookmarked" ? 0 : viewCount(data.overlap || {}) || 0;
+    const overlap = viewCount((viewMode === "bookmarked" ? data.overlap : data.included_overlap || data.overlap) || {}) || 0;
     const included = viewMode === "bookmarked" ? archived : 0;
     const total = viewTotal(data);
     const parts = [total - included + " in subscribed feeds"];
@@ -174,7 +174,12 @@ function applyStateChange(change) {
     matching.forEach(feed => adjust(feed, delta));
     if (matching.length) adjust(lastCounts.overlap, delta * (matching.length - 1));
     else adjust(lastCounts.archived, delta);
-    lastCounts[totalKey] = lastCounts.groups.filter(g => !g.exclude_from_all).flatMap(g => g.sources).filter(s => !s.exclude_from_all).reduce((sum, feed) => sum + (feed[key] || 0), 0);
+    const visibleFeeds = lastCounts.groups.filter(g => !g.exclude_from_all)
+        .flatMap(g => g.sources).filter(feed => !feed.exclude_from_all);
+    const visibleMatching = visibleFeeds.filter(feed => active.has(feed.id));
+    if (lastCounts.included_overlap)
+        adjust(lastCounts.included_overlap, delta * Math.max(0, visibleMatching.length - 1));
+    lastCounts[totalKey] = visibleFeeds.reduce((sum, feed) => sum + (feed[key] || 0), 0);
     applyCounts(lastCounts);
 }
 function writeState(path, body) {

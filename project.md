@@ -801,3 +801,5 @@ Deck simplifies single-photo mntl-sc-block-image figures before extraction and u
 Folder and source menus expose independent `exclude_from_all` booleans stored in Atlas folders and subscriptions. Global non-bookmarked article lists and totals exclude sources when either flag is true; explicit folder/source navigation and bookmarks remain available. Missing flags default to false. Downloads are unaffected.
 
 Excluded sources remain outside global bulk mark-read actions (unless the global Bookmarked view is active); explicit feed/folder actions still operate on them. Regression tests cover independent OR settings, count adjustments, shared articles, bookmarks, future sources, and source/folder menu controls.
+
+The sidebar's global shared-membership tooltip uses `included_overlap` (computed only from nonexcluded sources) while Bookmarked uses original `overlap` over all sources. This keeps counts and explanations consistent when some folders or feeds are excluded.
