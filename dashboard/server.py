@@ -445,7 +445,8 @@ class DashboardData:
             if not isinstance(names, list) or not all(type(n) is int and n > 0 for n in names):
                 raise ValueError("Invalid sources")
             active = {r["_id"] for r in self.db.subscriptions.find({}, {"_id": 1})}
-            selected = active.intersection(names) if names else active
+            selected = active.intersection(names) if names else (
+                active if body.get("view") == "bookmarked" else active - self.excluded_sources())
             if selected:
                 self.read_state.mark_all(rows, selected)
             # Global bookmark view includes unsubscribed bookmarks, but

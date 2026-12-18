@@ -131,3 +131,30 @@ test("RSS action appears only for configured RSS feeds and displays exact URLs w
     assert.equal(dialog.children[1].value, "https://example.org/rss?x=1&y=2\nhttps://example.org/other.xml");
     assert.deepEqual(ui.requests, []);
 });
+
+test("source and folder exclusion are independent menu toggles", async () => {
+    const ui = setup();
+    vm.runInContext('lastCounts = {groups: [{id:3, exclude_from_all:false, sources:[{id:1, exclude_from_all:false}]}]}', ui.context);
+    const source = ui.open(false, "☐ Exclude from all");
+    assert.equal(source.role, "menuitemcheckbox");
+    assert.equal(source["aria-checked"], "false");
+    await source.onclick();
+    assert.deepEqual(ui.requests.at(-1), ["/api/source-action", {id:1, action:"exclude"}]);
+
+    vm.runInContext('lastCounts.groups[0].sources[0].exclude_from_all = true', ui.context);
+    const included = ui.open(false, "✓ Exclude from all");
+    assert.equal(included["aria-checked"], "true");
+    await included.onclick();
+    assert.deepEqual(ui.requests.at(-1), ["/api/source-action", {id:1, action:"include"}]);
+
+    const folder = ui.open(true, "☐ Exclude from all");
+    await folder.onclick();
+    assert.deepEqual(ui.requests.at(-1), ["/api/source-action", {id:3, action:"exclude-folder"}]);
+    vm.runInContext('lastCounts.groups[0].exclude_from_all = true', ui.context);
+    const restored = ui.open(true, "✓ Exclude from all");
+    assert.equal(restored["aria-checked"], "true");
+    await restored.onclick();
+    assert.deepEqual(ui.requests.at(-1), ["/api/source-action", {id:3, action:"include-folder"}]);
+    assert.equal(ui.reloads.length, 4);
+    assert.deepEqual(ui.alerts, []);
+});

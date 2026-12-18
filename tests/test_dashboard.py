@@ -36,6 +36,79 @@ class DashboardTest(unittest.TestCase):
         self.assertNotIn("raw_html", row)
         self.assertNotIn("cooked", row)
 
+    def test_exclude_from_all_is_source_or_folder_and_does_not_hide_direct_views(self):
+        # The shared article must remain visible globally while any included
+        # subscription still carries it. Dedicated articles test both sides.
+        one = self.db.articles.insert_one({
+            "title": "BBC only", "sources": [1],
+            "download": {"status": "succeeded"}}).inserted_id
+        two = self.db.articles.insert_one({
+            "title": "Slashdot only", "sources": [2],
+            "download": {"status": "succeeded"}}).inserted_id
+        ids = {str(self.id), str(one), str(two)}
+        self.data.change_bookmark({"id": str(one), "bookmarked": True})
+
+        def global_ids(view="all"):
+            return {r["id"] for r in self.data.list([], 0, view=view)["articles"]}
+
+        def verify_global(expected, memberships):
+            self.assertEqual(global_ids(), expected)
+            self.assertEqual(global_ids("unarchived"), expected)
+            self.assertEqual(global_ids("unread"), expected)
+            self.assertEqual({r["id"] for r in self.data.refresh([], "all", 500)["articles"]}, expected)
+            self.assertEqual(self.data.sources()["total_all"], memberships)
+            self.assertEqual(self.data.sources()["total_unarchived"], memberships)
+            self.assertEqual(self.data.sources()["total"], memberships)
+
+        verify_global(ids, 4)
+        self.assertFalse(next(s for g in self.data.sources()["groups"]
+                              for s in g["sources"] if s["id"] == 1)["exclude_from_all"])
+
+        self.data.change_source(1, "exclude")
+        self.assertTrue(self.db.subscriptions.find_one({"_id": 1})["exclude_from_all"])
+        self.data.change_read({"action": "all", "sources": [], "view": "unarchived"})
+        self.assertFalse(self.data.detail(str(one))["read"])
+        self.assertTrue(self.data.detail(str(two))["read"])
+        self.data.change_read({"id": str(self.id), "read": False})
+        self.data.change_read({"id": str(two), "read": False})
+        verify_global({str(self.id), str(two)}, 2)
+        self.assertEqual({r["id"] for r in self.data.list([1], 0, view="all")["articles"]},
+                         {str(self.id), str(one)})
+        self.assertEqual({r["id"] for r in self.data.list([], 0, view="bookmarked")["articles"]},
+                         {str(one)})
+        self.assertEqual(self.data.sources()["total_bookmarked"], 1)
+        # New DashboardData instances inherit persistent settings.
+        self.assertEqual(DashboardData(self.db).excluded_sources(), {1})
+
+        # Folder and source settings are independent and combined with OR.
+        self.data.change_source(self.news, "exclude-folder")
+        self.data.change_source(1, "include")
+        self.assertFalse(self.db.subscriptions.find_one({"_id": 1})["exclude_from_all"])
+        self.assertTrue(self.db.folders.find_one({"_id": self.news})["exclude_from_all"])
+        verify_global({str(self.id), str(two)}, 2)
+        self.data.change_source(1, "exclude")
+        self.data.change_source(self.news, "include-folder")
+        verify_global({str(self.id), str(two)}, 2)
+        self.data.change_source(1, "include")
+        verify_global(ids, 4)
+
+        self.data.change_source(self.news, "exclude-folder")
+        new_source = catalog.insert_source(self.db, "New feed", ["https://new.example/rss"],
+                                           "News", format="RSS")
+        later = self.db.articles.insert_one({
+            "title": "Future game", "sources": [new_source],
+            "download": {"status": "succeeded"}}).inserted_id
+        verify_global(ids - {str(one)}, 2)
+        self.assertIn(str(later), {r["id"] for r in self.data.list([new_source], 0, view="all")["articles"]})
+        self.data.change_source(self.news, "include-folder")
+        verify_global(ids | {str(later)}, 5)
+
+        for action, identifier in (("exclude", 999), ("exclude-folder", 999),
+                                   ("include", 999), ("include-folder", 999)):
+            with self.subTest(action=action):
+                with self.assertRaises(ValueError):
+                    self.data.change_source(identifier, action)
+
     def test_source_rss_urls_only_for_active_rss_sources(self):
         urls = ["https://bbc.example/rss?token=example&format=xml",
                 "https://bbc.example/another.xml"]
@@ -495,7 +568,7 @@ class DashboardTest(unittest.TestCase):
                 self.assertEqual(self.db.folders.find_one({"_id": self.db.subscriptions.find_one({"_id": 1})["folder_id"]})["name"], "World")
                 with urlopen(base + "/api/sources") as response:
                     groups = json.load(response)["groups"]
-                    self.assertIn({"id": 1, "name": "BBC News", "count": 1, "all_count": 1, "bookmark_count": 0, "unarchived_count": 1},
+                    self.assertIn({"id": 1, "name": "BBC News", "exclude_from_all": False, "count": 1, "all_count": 1, "bookmark_count": 0, "unarchived_count": 1},
                                   next(g["sources"] for g in groups if g["name"] == "World"))
                 with urlopen(base + "/api/source-rss?id=1") as response:
                     self.assertEqual(json.load(response), {"name": "BBC News", "urls": ["https://bbc.example/rss"]})
@@ -653,7 +726,7 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(self.data.list([1], 0, view_read=True)["articles"][0]["read"])
         entry = next(s for g in self.data.sources()["groups"] for s in g["sources"]
                      if s["id"] == 1)
-        self.assertEqual(entry, {"id": 1, "name": "BBC News.com", "count": 0, "all_count": 1, "bookmark_count": 0, "unarchived_count": 1})
+        self.assertEqual(entry, {"id": 1, "name": "BBC News.com", "exclude_from_all": False, "count": 0, "all_count": 1, "bookmark_count": 0, "unarchived_count": 1})
         outline = next(n for n in ET.fromstring(self.data.export_opml()).iter("outline")
                        if n.get("xmlUrl") == "https://bbc.example/rss")
         self.assertEqual(outline.get("text"), "BBC News.com")
