@@ -206,6 +206,11 @@ class DashboardData:
                 archives = self.archive_state.states()
             return self.sources(snapshot=(rows, states, bookmarks, archives), configured=configured)
 
+    def excluded_sources(self):
+        folders = {r["_id"] for r in self.db.folders.find({"exclude_from_all": True})}
+        return {r["_id"] for r in self.db.subscriptions.find()
+                if r.get("exclude_from_all") or r.get("folder_id") in folders}
+
     def sources(self, *, snapshot=None, configured=None):
         configured = deck.configured_sources(self.db) if configured is None else configured
         active = {source.id for source in configured}
@@ -240,9 +245,13 @@ class DashboardData:
                     if is_unarchived:
                         unarchived_counts[name] = unarchived_counts.get(name, 0) + 1
         folders = list(self.db.folders.find())
-        groups = {r["_id"]: {"id": r["_id"], "name": r["name"], "sources": []} for r in folders}
+        excluded = self.excluded_sources()
+        direct = {r["_id"] for r in self.db.subscriptions.find({"exclude_from_all": True})}
+        groups = {r["_id"]: {"id": r["_id"], "name": r["name"], "sources": [],
+                             "exclude_from_all": bool(r.get("exclude_from_all"))} for r in folders}
         for source in configured:
             groups[source.folder_id]["sources"].append({"id": source.id, "name": source.name,
+                                                        "exclude_from_all": source.id in direct,
                                                         "count": counts.get(source.id, 0),
                                                         "all_count": all_counts.get(source.id, 0),
                                                         "bookmark_count": bookmark_counts.get(source.id, 0),
@@ -250,9 +259,9 @@ class DashboardData:
         order = sorted(groups.values(), key=lambda g: (
             DEFAULT_SECTIONS.index(g["name"]) if g["name"] in DEFAULT_SECTIONS else len(DEFAULT_SECTIONS),
             g["name"].casefold()))
-        return {"total": sum(counts.values()), "total_all": sum(all_counts.values()),
+        return {"total": sum(v for k, v in counts.items() if k not in excluded), "total_all": sum(v for k, v in all_counts.items() if k not in excluded),
                 "total_bookmarked": sum(bookmark_counts.values()) + archived["bookmark_count"],
-                "total_unarchived": sum(unarchived_counts.values()),
+                "total_unarchived": sum(v for k, v in unarchived_counts.items() if k not in excluded),
                 "groups": order,
                 "archived": archived, "overlap": overlap,
                 "sections": [g["name"] for g in order],
@@ -274,6 +283,10 @@ class DashboardData:
                         {"$set": {"name": new_name, "name_key": new_name.casefold()}}).matched_count
                 except DuplicateKeyError:
                     raise ValueError("Name already exists") from None
+            elif action in ("exclude", "include", "exclude-folder", "include-folder"):
+                collection = self.db.folders if action.endswith("-folder") else self.db.subscriptions
+                found = collection.update_one({"_id": identifier},
+                    {"$set": {"exclude_from_all": action.startswith("exclude")}}).matched_count
             elif action in ("delete", "delete-folder"):
                 if action == "delete-folder":
                     if not self.db.folders.find_one({"_id": identifier}):
@@ -458,7 +471,7 @@ class DashboardData:
             # that have no active subscription (including an empty catalog).
             if active is None:
                 active = {r["_id"] for r in self.db.subscriptions.find({}, {"_id": 1})}
-            selected = active.intersection(selected) if sources else active
+            selected = active.intersection(selected) if sources else active - self.excluded_sources()
             query["sources"] = {"$in": list(selected)}
         elif sources:
             query["sources"] = {"$in": list(selected)}

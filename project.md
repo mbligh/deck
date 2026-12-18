@@ -795,3 +795,7 @@ health telemetry remains historical; subsequent indexing records the new URL.
 ### Serious Eats recipe images
 
 Deck simplifies single-photo mntl-sc-block-image figures before extraction and unwraps recipe introductions when followed by directions so Readability keeps both the essay and illustrated steps. Reparse stored articles to apply this change.
+
+### Exclude from all
+
+Folder and source menus expose independent `exclude_from_all` booleans stored in Atlas folders and subscriptions. Global non-bookmarked article lists and totals exclude sources when either flag is true; explicit folder/source navigation and bookmarks remain available. Missing flags default to false. Downloads are unaffected.

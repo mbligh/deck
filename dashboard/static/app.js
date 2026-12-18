@@ -128,7 +128,7 @@ function viewTotal(data) {
 }
 function totalCountTitle(data) {
     const archived = viewCount(data.archived || {}) || 0;
-    const overlap = viewCount(data.overlap || {}) || 0;
+    const overlap = data.groups.some(g => g.exclude_from_all || g.sources.some(s => s.exclude_from_all)) && viewMode !== "bookmarked" ? 0 : viewCount(data.overlap || {}) || 0;
     const included = viewMode === "bookmarked" ? archived : 0;
     const total = viewTotal(data);
     const parts = [total - included + " in subscribed feeds"];
@@ -174,7 +174,7 @@ function applyStateChange(change) {
     matching.forEach(feed => adjust(feed, delta));
     if (matching.length) adjust(lastCounts.overlap, delta * (matching.length - 1));
     else adjust(lastCounts.archived, delta);
-    lastCounts[totalKey] = feeds.reduce((sum, feed) => sum + (feed[key] || 0), 0);
+    lastCounts[totalKey] = lastCounts.groups.filter(g => !g.exclude_from_all).flatMap(g => g.sources).filter(s => !s.exclude_from_all).reduce((sum, feed) => sum + (feed[key] || 0), 0);
     applyCounts(lastCounts);
 }
 function writeState(path, body) {
@@ -376,6 +376,14 @@ function showSourceMenu(e, id, currentSection, folderNames = null, folderName = 
             await loadSources(null, true);
         } catch (err) { window.alert(err.message); }
     }
+    const item = folderNames ? lastCounts?.groups.find(g => g.id === id)
+        : lastCounts?.groups.flatMap(g => g.sources).find(s => s.id === id);
+    const excluded = Boolean(item?.exclude_from_all);
+    const exclude = element("button", (excluded ? "✓ " : "☐ ") + "Exclude from all");
+    exclude.setAttribute("role", "menuitemcheckbox");
+    exclude.setAttribute("aria-checked", String(excluded));
+    exclude.onclick = () => change((excluded ? "include" : "exclude") + (folderNames ? "-folder" : ""));
+    menu.append(exclude);
     const mark = element("button", "Archive all");
     mark.onclick = async () => {
         closeSourceMenu();
