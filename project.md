@@ -334,7 +334,7 @@ articles are unchanged until explicitly reparsed.
 | Bloomberg | Business news RSS feed; reject /news/audio/ and /news/videos/; standard curl fetch |
 | FT / Economist | HTTPS URLs on subdomains of ft.com and economist.com use standard curl with its default user agent |
 | F1Technical | Bare and www hostnames use the same standard curl transport and default user agent |
-| Tom’s Hardware | Keep direct news article body paragraphs marked `kiosq-b` even when the template sets `aria-hidden`; continue filtering hidden controls and labels |
+| Tom’s Hardware | Keep recognized direct news/review article body blocks marked `kiosq-b` even when the template sets `aria-hidden` (including headings, tables and figures); flatten explicitly indexed single-figure gallery slides into sequential figures, normalize decorative pros/cons markers to native lists, and remove identified review widgets while continuing to filter hidden controls and labels |
 | Slashdot | Isolate a unique article div.p story body and use shared normalization; fall back for unusual layouts |
 | The Register | Skip `sponsored-` article slugs with or without a trailing numeric ID before queueing. Prefer primary article, use unique main article .bodytext fallback; avoid extracting the homepage/recommendations |
 | Guardian | Recover missing unique lead figure from explicitly marked article media, preserving caption/credit |
