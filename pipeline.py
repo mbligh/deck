@@ -2017,10 +2017,45 @@ def parse_html(raw, *, fallback_selector=None, lead_figure_selector=None,
             module.replace_with(paragraph)
     # Remove common interactive and visually hidden elements before extraction.
     if base_url and urlsplit(base_url).hostname in ("tomshardware.com", "www.tomshardware.com"):
-        # Future's news template puts this accessibility marker on visible
-        # story paragraphs. Limit the exception to direct article-body prose.
-        for paragraph in soup.select("article.news-article #article-body > p.kiosq-b[aria-hidden=true]"):
-            del paragraph["aria-hidden"]
+        # Future's article template marks visible story blocks aria-hidden.
+        # Restore only known direct body content (not nested hidden controls).
+        body = "article.news-article #article-body, article.review-article #article-body"
+        for container in soup.select(body):
+            for block in container.select(":scope > .kiosq-b[aria-hidden=true]"):
+                if block.name in {"p", "h2", "h3", "h4", "h5", "h6", "figure", "table", "ul", "ol", "blockquote"} or (
+                        block.name == "div" and (
+                            ("slice-container-table" in block.get("class", []) and block.find("table"))
+                            or ("inline-gallery" in block.get("class", []) and block.find("img")))):
+                    del block["aria-hidden"]
+            # In article galleries each slide is a real illustration, even
+            # when it is not the currently active carousel slide. Flatten only
+            # explicitly indexed, single-figure slides; discard gallery UI.
+            for gallery in container.select(":scope > .inline-gallery[data-inline-gallery]"):
+                frames = gallery.select("[data-inline-gallery-slide-frame]")
+                figures = [frame.find_all("figure") for frame in frames]
+                if (frames and [frame.get("data-index") for frame in frames] ==
+                        [str(i) for i in range(len(frames))]
+                        and gallery.get("data-inline-gallery-total-slides") == str(len(frames))
+                        and all(len(group) == 1 and len(group[0].find_all("img")) == 1
+                                for group in figures)):
+                    for group in figures:
+                        gallery.insert_before(group[0].extract())
+                    gallery.decompose()
+        for widget in soup.select(
+                'article.review-article #article-body > [data-component-name="JwPlayer:Carousel"], '
+                'article.review-article #article-body > [data-component-name="Newsletter:NewsletterForm"], '
+                'article.review-article .content-wrapper > [data-component-name="PostArticleLinks"], '
+                'article.review-article .content-wrapper > .slice-author-bio'):
+            widget.decompose()
+        # Pretty-review uses decorative signs and a paragraph inside each li.
+        # Keep the native bullet and preserve inline markup in the item.
+        for item in soup.select("article.review-article .pretty-verdict__procon li"):
+            children = layout_children(item)
+            if (len(children) == 2 and all(isinstance(child, Tag) for child in children)
+                    and children[0].name == "span" and children[0].get_text(strip=True) in {"+", "-", "−"}
+                    and children[1].name == "p"):
+                children[0].decompose()
+                children[1].unwrap()
     for node in soup.select("script, style, noscript, nav, footer, aside, iframe, button, form, [role=button], [role=navigation], [aria-hidden=true], .visually-hidden"):
         node.decompose()
     structured = structured_table_document(soup, base_url)
