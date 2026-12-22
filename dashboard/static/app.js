@@ -66,7 +66,50 @@ function setupMobile() {
             androidAction({action: "open", url: link.href});
         }
     });
+    setupArticleSwipes();
     showMobilePane("sources", false);
+}
+
+function setupArticleSwipes() {
+    const swipeDistance = 56;
+    const directionRatio = 1.5;
+    let gesture, suppressClick = false;
+    const horizontalDrag = e => {
+        const horizontal = Math.abs(e.clientX - gesture.x);
+        const vertical = Math.abs(e.clientY - gesture.y);
+        return horizontal >= vertical * directionRatio ? horizontal : 0;
+    };
+
+    articles.addEventListener("pointerdown", e => {
+        gesture = null;
+        suppressClick = false;
+        if (e.pointerType !== "touch" || !e.isPrimary || deck.dataset.pane !== "articles") return;
+        const row = e.target.closest(".item");
+        if (row) gesture = {id: e.pointerId, row, x: e.clientX, y: e.clientY};
+    });
+    articles.addEventListener("pointermove", e => {
+        // A drag can still produce a click if it ends over its starting button.
+        if (gesture?.id === e.pointerId && horizontalDrag(e) >= 12) suppressClick = true;
+    });
+    articles.addEventListener("pointercancel", e => {
+        if (gesture?.id === e.pointerId) gesture = null;
+    });
+    articles.addEventListener("pointerup", e => {
+        if (gesture?.id !== e.pointerId) return;
+        const {row} = gesture;
+        const horizontal = horizontalDrag(e);
+        gesture = null;
+        if (deck.dataset.pane !== "articles" || !articles.contains(row)) return;
+        if (horizontal >= 12) suppressClick = true;
+        if (horizontal >= swipeDistance && !row.archived)
+            archiveArticle(row.articleId, true);
+    });
+    articles.addEventListener("click", e => {
+        if (!suppressClick || e.detail === 0) return;
+        suppressClick = false;
+        e.preventDefault();
+        e.stopPropagation();
+    }, true);
 }
 
 function androidAction(action) {

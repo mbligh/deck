@@ -171,6 +171,7 @@ a { color: #86b9eb; }
     .mobile .source-row .source { padding-left: 28px; }
     .mobile .source-toolbar button, .mobile .source-toolbar summary,
     .mobile .source-toolbar .opml-options a { min-height: 44px; padding: 10px 12px; }
+    .mobile #articles .item { touch-action: pan-y pinch-zoom; }
     .mobile .item-open { min-height: 62px; padding: 12px 16px; }
     .mobile .item-title { font-size: 16px; }
     .mobile .item .meta, .mobile .reader-inner > .meta { font-size: 13px; }
