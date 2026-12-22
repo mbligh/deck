@@ -226,7 +226,7 @@ class SlashdotDownloader(Downloader):
 class RegisterDownloader(Downloader):
     def accept_url(self, url):
         path = urlsplit(url).path.rstrip("/")
-        return not re.search(r"/sponsored-[^/]+(?:/[0-9]+)?$", path, re.IGNORECASE)
+        return not re.search(r"/(?:sponsored|partner-content)-[^/]+(?:/[0-9]+)?$", path, re.IGNORECASE)
 
     def parse_html(self, raw, *, base_url=None):
         return parse_html(raw, fallback_selector="main article .bodytext", base_url=base_url)

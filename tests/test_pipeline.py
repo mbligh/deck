@@ -215,6 +215,35 @@ class QueueTests(unittest.TestCase):
         short = "<main><article><p>Teaser</p></article></main>"
         self.assertIsNone(p.primary_article(BeautifulSoup(short, "html.parser")))
 
+    def test_register_paid_content_excluded_at_indexing(self):
+        db = mongomock.MongoClient().deck
+        source = deck.Source("Mixed", "https://example.com")
+        excluded = [
+            "https://www.theregister.com/ai-and-ml/2026/12/22/partner-content-the-missing-middle-of-ai-infrastructure/5317749",
+            "https://www.theregister.com/news/partner-content-example/",
+            "https://theregister.com/news/PARTNER-CONTENT-example/123?ref=feed",
+            "https://www.theregister.co.uk/news/sponsored-example/123",
+            "https://theregister.co.uk/news/sponsored-example",
+        ]
+        retained = [
+            "https://www.theregister.com/news/new-partner-content-rules",
+            "https://www.theregister.com/news/how-sponsored-content-works/123",
+            "https://example.com/news/partner-content-example/123",
+            "https://www.theregister.com.evil.test/news/sponsored-example/123",
+        ]
+        for url in excluded:
+            with self.subTest(url=url):
+                self.assertFalse(p.downloader_for(url).accept_url(url))
+        for url in retained:
+            with self.subTest(url=url):
+                self.assertTrue(p.downloader_for(url).accept_url(url))
+        source.entries = [deck.Entry(source, str(i), "Title", link=url)
+                          for i, url in enumerate(excluded + retained)]
+        self.assertEqual(p.index_entries(source, db, dry_run=True), len(retained))
+        self.assertEqual(db.articles.count_documents({}), 0)
+        self.assertEqual(p.index_entries(source, db), len(retained))
+        self.assertEqual({row["url"] for row in db.articles.find()}, set(retained))
+
     def test_register_body_fallback(self):
         prose = "Actual article prose. " * 20
         raw = f'<main><article><h1>Story</h1><div class="bodytext"><p>{prose}</p></div></article><section>TOP STORIES</section></main>'
