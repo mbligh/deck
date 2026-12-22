@@ -421,15 +421,18 @@ Deck's server-side state is shared across installs.
 Deck uses package `org.mbligh.deck`. GitHub Actions builds an Android App
 Bundle alongside the APK. To bootstrap the Play track:
 
-1. In Play Console, create the Deck app and choose Internal testing. Generate
-   and back up a dedicated PKCS#12 upload keystore with alias `deck` using
+1. In Play Console, create the Deck app and choose Internal testing. For
+   uploads, use the existing Trail PKCS#12 keystore with alias `trail-upload`
+   or generate and back up a Deck upload keystore with alias `deck` using
    `keytool -genkeypair -keystore deck-upload.p12 -storetype PKCS12 -alias deck -keyalg RSA -keysize 2048 -validity 10000`.
 2. Add the base64-encoded keystore as the GitHub repository secret
    `DECK_PLAY_UPLOAD_KEYSTORE_BASE64` and its password as
-   `DECK_PLAY_UPLOAD_PASSWORD`. Run the Deck Android workflow on `main` and
+   `DECK_PLAY_UPLOAD_PASSWORD`. Set repository variable
+   `DECK_PLAY_UPLOAD_KEY_ALIAS` to `trail-upload` when reusing Trail's key.
+   Otherwise it defaults to `deck`. Run the Deck Android workflow on `main` and
    download `Deck.aab` from the signed `Deck-play-bundle` artifact.
-3. Upload the first signed bundle in Play Console, set up Play App Signing,
-   and roll out the internal release. Add the testers using the Google accounts
+3. Upload the first signed bundle in Play Console, use a Google-generated app
+   signing key for Deck, and roll out the internal release. Add the testers using the Google accounts
    on their devices and share the track's opt-in link. Each tester enrolls once.
 4. Give a Google Play Developer API service account access to Deck and
    permission to release to testing tracks. Store its JSON credentials as

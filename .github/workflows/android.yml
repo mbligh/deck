@@ -161,6 +161,7 @@ jobs:
         env:
           UPLOAD_KEY: ${{ secrets.DECK_PLAY_UPLOAD_KEYSTORE_BASE64 }}
           UPLOAD_PASSWORD: ${{ secrets.DECK_PLAY_UPLOAD_PASSWORD }}
+          UPLOAD_ALIAS: ${{ vars.DECK_PLAY_UPLOAD_KEY_ALIAS || 'deck' }}
         run: |
           set -euo pipefail
           umask 077
@@ -168,10 +169,10 @@ jobs:
           trap 'rm -f "$deck_keyfile"' EXIT
           printf '%s' "$UPLOAD_KEY" | base64 --decode > "$deck_keyfile"
           jarsigner -keystore "$deck_keyfile" -storetype PKCS12 \
-            -storepass:env UPLOAD_PASSWORD -signedjar Deck.aab app-release.aab deck
+            -storepass:env UPLOAD_PASSWORD -signedjar Deck.aab app-release.aab "$UPLOAD_ALIAS"
           export LC_ALL=C
           jarsigner -verify -keystore "$deck_keyfile" -storetype PKCS12 \
-            -storepass:env UPLOAD_PASSWORD Deck.aab deck > verification.txt
+            -storepass:env UPLOAD_PASSWORD Deck.aab "$UPLOAD_ALIAS" > verification.txt
           grep -q '^jar verified\.$' verification.txt
       - uses: actions/upload-artifact@v6
         if: steps.config.outputs.sign == 'true'
