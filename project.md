@@ -377,8 +377,9 @@ JSON POSTs, with bounded request size.
 ### Android
 
 The Android app connects to the same dashboard over a trusted LAN or VPN.
-Install `Deck.apk` from [GitHub releases](https://github.com/mbligh/deck/releases),
-update the server to a revision that serves `/mobile`, and enter its dashboard
+Install Deck from its Google Play internal testing invitation once the track is
+set up, or get `Deck.apk` from [GitHub releases](https://github.com/mbligh/deck/releases).
+Update the server to a revision that serves `/mobile` and enter its dashboard
 address in the app (for example, `http://slagg:8788` or its LAN IP). The server
 keeps the same Atlas-backed read history, archives, bookmarks and subscriptions
 for the web and Android clients using the same dashboard process/profile. The
@@ -414,6 +415,33 @@ release tagged by commit. For in-place upgrades, configure
 Without those secrets, every push publishes an individually signed preview.
 Switching from one preview to another requires uninstalling the earlier APK.
 Deck's server-side state is shared across installs.
+
+#### Google Play internal testing
+
+Deck uses package `org.mbligh.deck`. GitHub Actions builds an Android App
+Bundle alongside the APK. To bootstrap the Play track:
+
+1. In Play Console, create the Deck app and choose Internal testing. Generate
+   and back up a dedicated PKCS#12 upload keystore with alias `deck` using
+   `keytool -genkeypair -keystore deck-upload.p12 -storetype PKCS12 -alias deck -keyalg RSA -keysize 2048 -validity 10000`.
+2. Add the base64-encoded keystore as the GitHub repository secret
+   `DECK_PLAY_UPLOAD_KEYSTORE_BASE64` and its password as
+   `DECK_PLAY_UPLOAD_PASSWORD`. Run the Deck Android workflow on `main` and
+   download `Deck.aab` from the signed `Deck-play-bundle` artifact.
+3. Upload the first signed bundle in Play Console, set up Play App Signing,
+   and roll out the internal release. Add the testers using the Google accounts
+   on their devices and share the track's opt-in link. Each tester enrolls once.
+4. Give a Google Play Developer API service account access to Deck and
+   permission to release to testing tracks. Store its JSON credentials as
+   `DECK_PLAY_SERVICE_ACCOUNT_JSON`. Set repository variable
+   `ENABLE_DECK_PLAY_UPLOAD` to `true` and run Deck Android on `main` again.
+   The next successful build publishes automatically to the internal track.
+   Play delivers subsequent updates to enrolled testers.
+
+The Play upload key is separate from the GitHub APK signing key. Existing
+installations of the GitHub preview need a one-time uninstall before installing
+Deck through Play. The dashboard retains read state, bookmarks and archives.
+Deck's web interface still updates when the dashboard is updated.
 
 ### Desktop and shared dashboard behavior
 

@@ -27,13 +27,25 @@ jobs:
       - name: Build and lint
         working-directory: android
         env:
-          DECK_VERSION_CODE: ${{ github.run_number }}
-        run: DECK_VERSION_NAME="1.0.$DECK_VERSION_CODE" ./gradlew --no-daemon lintRelease assembleRelease
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          export DECK_VERSION_CODE="$((10000 + RUN_NUMBER * 1000 + RUN_ATTEMPT))"
+          export DECK_VERSION_NAME="1.0.$RUN_NUMBER.$RUN_ATTEMPT"
+          ./gradlew --no-daemon lintRelease assembleRelease bundleRelease
       - uses: actions/upload-artifact@v6
         with:
           name: Deck-unsigned
           path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@v6
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: Deck-play-unsigned
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          overwrite: true
 
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -103,3 +115,89 @@ jobs:
           gh release create "$deck_tag" Deck.apk Deck.apk.sha256 "${deck_flags[@]}" \
             --target "$GITHUB_SHA" --title "Deck Android (${GITHUB_SHA:0:12})" \
             --notes-file release-notes.md
+
+  publish_play:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: deck-play-internal
+      cancel-in-progress: false
+    steps:
+      - name: Check Play configuration
+        id: config
+        env:
+          UPLOAD_KEY: ${{ secrets.DECK_PLAY_UPLOAD_KEYSTORE_BASE64 }}
+          UPLOAD_PASSWORD: ${{ secrets.DECK_PLAY_UPLOAD_PASSWORD }}
+          PLAY_ACCOUNT: ${{ secrets.DECK_PLAY_SERVICE_ACCOUNT_JSON }}
+          ENABLE_PLAY_UPLOAD: ${{ vars.ENABLE_DECK_PLAY_UPLOAD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$UPLOAD_KEY" ] && [ -z "$UPLOAD_PASSWORD" ] && [ "$ENABLE_PLAY_UPLOAD" != 'true' ]; then
+            echo '::notice::Configure the Deck Play upload key to create a signed bundle.'
+            exit 0
+          fi
+          if [ -z "$UPLOAD_KEY" ] || [ -z "$UPLOAD_PASSWORD" ]; then
+            echo '::error::Set DECK_PLAY_UPLOAD_KEYSTORE_BASE64 and DECK_PLAY_UPLOAD_PASSWORD.'
+            exit 1
+          fi
+          if [ "$ENABLE_PLAY_UPLOAD" = 'true' ] && [ -z "$PLAY_ACCOUNT" ]; then
+            echo '::error::Set DECK_PLAY_SERVICE_ACCOUNT_JSON before enabling Play uploads.'
+            exit 1
+          fi
+          echo 'sign=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v5
+        if: steps.config.outputs.sign == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v7
+        if: steps.config.outputs.sign == 'true'
+        with:
+          name: Deck-play-unsigned
+      - name: Sign and verify Play bundle
+        if: steps.config.outputs.sign == 'true'
+        env:
+          UPLOAD_KEY: ${{ secrets.DECK_PLAY_UPLOAD_KEYSTORE_BASE64 }}
+          UPLOAD_PASSWORD: ${{ secrets.DECK_PLAY_UPLOAD_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          deck_keyfile="$(mktemp)"
+          trap 'rm -f "$deck_keyfile"' EXIT
+          printf '%s' "$UPLOAD_KEY" | base64 --decode > "$deck_keyfile"
+          jarsigner -keystore "$deck_keyfile" -storetype PKCS12 \
+            -storepass:env UPLOAD_PASSWORD -signedjar Deck.aab app-release.aab deck
+          export LC_ALL=C
+          jarsigner -verify -keystore "$deck_keyfile" -storetype PKCS12 \
+            -storepass:env UPLOAD_PASSWORD Deck.aab deck > verification.txt
+          grep -q '^jar verified\.$' verification.txt
+      - uses: actions/upload-artifact@v6
+        if: steps.config.outputs.sign == 'true'
+        with:
+          name: Deck-play-bundle
+          path: Deck.aab
+          if-no-files-found: error
+          overwrite: true
+      - name: Verify this is the current release
+        id: latest
+        if: steps.config.outputs.sign == 'true' && vars.ENABLE_DECK_PLAY_UPLOAD == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$current" = "$GITHUB_SHA" ]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish to Google Play internal testing
+        if: steps.latest.outputs.publish == 'true'
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.DECK_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: org.mbligh.deck
+          releaseFiles: Deck.aab
+          tracks: internal
+          status: completed
+          releaseName: Deck build ${{ github.run_number }}.${{ github.run_attempt }}
