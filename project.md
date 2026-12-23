@@ -418,7 +418,7 @@ Deck's server-side state is shared across installs.
 
 #### Google Play internal testing
 
-Deck uses package `org.mbligh.deck`. GitHub Actions builds an Android App
+Deck uses package `mbligh.deck`. GitHub Actions builds an Android App
 Bundle alongside the APK. To bootstrap the Play track:
 
 1. In Play Console, create the Deck app and choose Internal testing. For

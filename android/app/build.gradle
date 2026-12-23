@@ -7,7 +7,7 @@ android {
     compileSdk 36
 
     defaultConfig {
-        applicationId 'org.mbligh.deck'
+        applicationId 'mbligh.deck'
         minSdk 26
         targetSdk 36
         versionCode = (System.getenv('DECK_VERSION_CODE') ?: '1').toInteger()
