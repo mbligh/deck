@@ -22,7 +22,7 @@ summary { cursor: pointer; padding: 4px 8px; color: var(--muted); font-size: 12p
 .item.selected { background: var(--selected); color: #eef5ff; }
 .item-open { flex: 1; min-width: 0; padding: 6px 9px; }
 .bookmark-toggle { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; padding: 4px; color: var(--muted); vertical-align: middle; }
-.item > .bookmark-toggle { margin: 3px 4px 0 0; }
+.item > .bookmark-toggle, .swipe-content > .bookmark-toggle { margin: 3px 4px 0 0; }
 .bookmark-toggle svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
 .bookmark-toggle.bookmarked { color: #e3b768; }
 .bookmark-toggle.bookmarked svg { fill: currentColor; }
@@ -171,7 +171,35 @@ a { color: #86b9eb; }
     .mobile .source-row .source { padding-left: 28px; }
     .mobile .source-toolbar button, .mobile .source-toolbar summary,
     .mobile .source-toolbar .opml-options a { min-height: 44px; padding: 10px 12px; }
-    .mobile #articles .item { touch-action: pan-y pinch-zoom; }
+    .mobile #articles .item { position: relative; display: block; overflow: clip; touch-action: pan-y pinch-zoom; }
+    .mobile .swipe-content {
+        position: relative;
+        display: flex;
+        align-items: flex-start;
+        background: #202328;
+        transform: translateX(var(--swipe-offset, 0px));
+        transition: transform 160ms ease-out;
+    }
+    .mobile .item.selected > .swipe-content { background: var(--selected); }
+    .mobile .swipe-dragging > .swipe-content { transition: none; }
+    .mobile .swipe-cue {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        padding: 0 7px;
+        background: #213f35;
+        color: #d3f5dc;
+        font-size: 13px;
+        font-weight: 600;
+        pointer-events: none;
+    }
+    .mobile [data-swipe-direction="right"] > .swipe-cue { justify-content: flex-start; }
+    .mobile .swipe-ready > .swipe-cue { background: #286348; }
+    @media (prefers-reduced-motion: reduce) {
+        .mobile .swipe-content { transition: none; }
+    }
     .mobile .item-open { min-height: 62px; padding: 12px 16px; }
     .mobile .item-title { font-size: 16px; }
     .mobile .item .meta, .mobile .reader-inner > .meta { font-size: 13px; }

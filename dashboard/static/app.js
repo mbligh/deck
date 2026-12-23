@@ -72,40 +72,78 @@ function setupMobile() {
 
 function setupArticleSwipes() {
     const swipeDistance = 56;
+    const dragSlop = 12;
     const directionRatio = 1.5;
     let gesture, suppressClick = false;
     const horizontalDrag = e => {
-        const horizontal = Math.abs(e.clientX - gesture.x);
+        const offset = e.clientX - gesture.x;
         const vertical = Math.abs(e.clientY - gesture.y);
-        return horizontal >= vertical * directionRatio ? horizontal : 0;
+        return Math.abs(offset) >= vertical * directionRatio ? offset : 0;
     };
+    const resetSwipe = row => {
+        row.classList.remove("swipe-dragging", "swipe-ready");
+        row.style.removeProperty("--swipe-offset");
+    };
+    async function commitSwipe(row, offset) {
+        row.classList.add("swipe-committing");
+        try {
+            if (viewMode === "unarchived") {
+                row.dataset.swipeDirection = offset > 0 ? "right" : "left";
+                row.classList.add("swipe-ready");
+                row.style.setProperty("--swipe-offset", offset > 0 ? "100%" : "-100%");
+                // Let the row slide away before the normal archive handler can remove it.
+                await Promise.allSettled(row.swipeContent.getAnimations().map(animation => animation.finished));
+            } else {
+                resetSwipe(row);
+            }
+            await archiveArticle(row.articleId, true);
+        } finally {
+            resetSwipe(row);
+            row.classList.remove("swipe-committing");
+        }
+    }
 
     articles.addEventListener("pointerdown", e => {
+        if (gesture) resetSwipe(gesture.row);
         gesture = null;
         suppressClick = false;
         if (e.pointerType !== "touch" || !e.isPrimary || deck.dataset.pane !== "articles") return;
         const row = e.target.closest(".item");
-        if (row) gesture = {id: e.pointerId, row, x: e.clientX, y: e.clientY};
+        if (row && !row.classList.contains("swipe-committing"))
+            gesture = {id: e.pointerId, row, x: e.clientX, y: e.clientY};
     });
     articles.addEventListener("pointermove", e => {
-        // A drag can still produce a click if it ends over its starting button.
-        if (gesture?.id === e.pointerId && horizontalDrag(e) >= 12) suppressClick = true;
+        if (gesture?.id !== e.pointerId) return;
+        const {row} = gesture;
+        const offset = horizontalDrag(e);
+        if (Math.abs(offset) >= dragSlop) suppressClick = true;
+        if (!suppressClick || row.archived || pendingArchives.has(row.articleId)) return;
+        row.classList.add("swipe-dragging");
+        row.classList.toggle("swipe-ready", Math.abs(offset) >= swipeDistance);
+        if (offset) row.dataset.swipeDirection = offset > 0 ? "right" : "left";
+        row.style.setProperty("--swipe-offset", offset + "px");
     });
     articles.addEventListener("pointercancel", e => {
-        if (gesture?.id === e.pointerId) gesture = null;
+        if (gesture?.id !== e.pointerId) return;
+        resetSwipe(gesture.row);
+        gesture = null;
     });
     articles.addEventListener("pointerup", e => {
         if (gesture?.id !== e.pointerId) return;
         const {row} = gesture;
-        const horizontal = horizontalDrag(e);
+        const offset = horizontalDrag(e);
         gesture = null;
-        if (deck.dataset.pane !== "articles" || !articles.contains(row)) return;
-        if (horizontal >= 12) suppressClick = true;
-        if (horizontal >= swipeDistance && !row.archived)
-            archiveArticle(row.articleId, true);
+        if (Math.abs(offset) >= dragSlop) suppressClick = true;
+        row.classList.remove("swipe-dragging");
+        if (deck.dataset.pane === "articles" && articles.contains(row) &&
+            Math.abs(offset) >= swipeDistance && !row.archived && !pendingArchives.has(row.articleId)) {
+            commitSwipe(row, offset);
+        } else {
+            resetSwipe(row);
+        }
     });
     articles.addEventListener("click", e => {
-        if (!suppressClick || e.detail === 0) return;
+        if (e.detail === 0 || (!suppressClick && !e.target.closest(".swipe-committing"))) return;
         suppressClick = false;
         e.preventDefault();
         e.stopPropagation();
@@ -918,7 +956,15 @@ function articleRow(a) {
     open.append(b.archiveLabel);
     paintArchivedRow(b, a.archived);
     b.bookmarkButton = bookmarkButton(a.id, a.bookmarked);
-    b.append(open, b.bookmarkButton);
+    if (mobile) {
+        const cue = element("span", "Archive", "swipe-cue");
+        cue.setAttribute("aria-hidden", "true");
+        b.swipeContent = element("div", null, "swipe-content");
+        b.swipeContent.append(open, b.bookmarkButton);
+        b.append(cue, b.swipeContent);
+    } else {
+        b.append(open, b.bookmarkButton);
+    }
     b.classList.toggle("read", a.read);
     b.articleId = a.id;
     b.articleSources = a.sources;

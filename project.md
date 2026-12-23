@@ -388,8 +388,9 @@ app requires a server connection.
 On Android, the dark mobile layout shows feeds, the article list or the reader
 one at a time, including in landscape. Back returns to the list or feeds.
 Previous/next buttons move through articles. In the article list, swipe an
-article left or right to archive it without opening it. The ellipsis buttons
-open feed and folder controls. Feed discovery, OPML, view filters and
+article left or right to archive it without opening it. The row follows the
+drag, revealing an Archive cue that highlights at the threshold. A shorter
+drag snaps back. The ellipsis buttons open feed and folder controls. Feed discovery, OPML, view filters and
 source health use the same dashboard code as desktop. Links in articles open
 in the system browser. The app uses Android's printing and file pickers.
 Save uses the dashboard's PDF exporter and paper-size setting.
