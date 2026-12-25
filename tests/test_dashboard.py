@@ -27,6 +27,26 @@ class DashboardTest(unittest.TestCase):
         }).inserted_id
         self.data = DashboardData(self.db)
 
+    def test_download_order_and_legacy_backfill(self):
+        early, middle, late = (datetime(2026, 1, day) for day in (1, 2, 3))
+        self.db.articles.update_one({"_id": self.id}, {"$set": {
+            "inserted": middle, "time": late}})
+        delayed = self.db.articles.insert_one({
+            "sources": [1], "inserted": early, "time": early,
+            "download": {"status": "succeeded", "completed": late}}).inserted_id
+        pending = self.db.articles.insert_one({
+            "sources": [1], "inserted": early, "download": {"status": "pending"}}).inserted_id
+        data = DashboardData(self.db)
+        self.assertEqual(self.db.articles.find_one({"_id": self.id})["download"]["completed"], middle)
+        self.assertNotIn("completed", self.db.articles.find_one({"_id": pending})["download"])
+        for view in ("all", "unarchived"):
+            first = data.list([1], 0, view=view, limit=1)["articles"][0]
+            self.assertEqual(first["id"], str(delayed))
+            self.assertEqual(first["sort_time"], late.replace(tzinfo=timezone.utc).timestamp())
+            self.assertTrue(first["date"].startswith("2026-01-01"))
+            self.assertEqual(data.list([1], 1, view=view, limit=1)["articles"][0]["id"], str(self.id))
+            self.assertEqual(data.refresh([1], view, 1)["articles"][0]["id"], str(delayed))
+
     def test_sources_and_list(self):
         self.assertEqual(self.data.sources()["total"], 2)
         self.assertEqual(len(self.data.list([1, 2], 0)["articles"]), 1)

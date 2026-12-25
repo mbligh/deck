@@ -402,6 +402,9 @@ class YouTubeDownloader(Downloader):
 
 def store_youtube(db, article, guard):
     fields = YouTubeDownloader().fields(article)
+    # Reindex, reparse and compaction refresh metadata for existing videos.
+    if article.get("download", {}).get("status") == "succeeded":
+        fields.pop("download.completed")
     return db.articles.update_one(guard, {"$set": fields, "$unset": {
         "raw_html": "", "raw_html_encoding": "", "download.token": "", "download.lease_until": "",
         "download.next_attempt": "", "parse.error": "", "parse.html": "", "parse.text": ""}})

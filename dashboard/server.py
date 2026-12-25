@@ -27,7 +27,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/mobile": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
           "/app.js": ("app.js", "text/javascript"),
           "/favicon.svg": ("favicon.svg", "image/svg+xml")}
-PROJECTION = {k: 1 for k in ("title", "summary", "sources", "url", "time", "inserted")}
+PROJECTION = {k: 1 for k in ("title", "summary", "sources", "url", "time", "inserted", "download.completed")}
 VISIBLE_ARTICLES = {"download.status": "succeeded"}
 ARTICLE_PAGE_SIZE = 500
 DEFAULT_SECTIONS = catalog.DEFAULT_FOLDERS
@@ -99,7 +99,7 @@ def article_meta(row):
     return {"id": str(row["_id"]), "title": plain(row.get("title")) or "(Untitled)",
             "summary": plain(row.get("summary")), "sources": row.get("sources", []),
             "url": safe_url(row.get("url")),
-            "sort_time": sort_stamp(row.get("time")), "sort_inserted": sort_stamp(row.get("inserted")),
+            "sort_time": sort_stamp(row.get("download", {}).get("completed") or row.get("inserted")), "sort_inserted": sort_stamp(row.get("inserted")),
             "date": (date if date.tzinfo else date.replace(tzinfo=datetime.timezone.utc)).isoformat() if isinstance(date, datetime.datetime) else None}
 
 
@@ -108,6 +108,10 @@ class DashboardData:
         catalog.require_ready(db)
         self.db = db
         self.articles = db.articles
+        # Legacy articles only. Pending downloads get their actual completion on success.
+        self.articles.update_many(
+            {**VISIBLE_ARTICLES, "download.completed": None, "inserted": {"$type": "date"}},
+            [{"$set": {"download.completed": "$inserted"}}])
         self.jobs = {}
         self.job_lock = threading.Lock()
         self.read_lock = threading.RLock()
@@ -500,8 +504,8 @@ class DashboardData:
         rows = list(self.articles.aggregate([
             {"$match": query},
             {"$project": PROJECTION if snapshot is None else {
-                k: PROJECTION[k] for k in ("title", "sources", "time", "inserted")}},
-            {"$sort": {"time": -1, "inserted": -1, "_id": -1}},
+                k: PROJECTION[k] for k in ("title", "sources", "time", "inserted", "download.completed")}},
+            {"$sort": {"download.completed": -1, "inserted": -1, "_id": -1}},
             {"$skip": offset},
             {"$limit": limit + 1},
         ]))
