@@ -59,6 +59,7 @@ class RedownloadTests(unittest.TestCase):
             p.queue_redownload(self.db, [])
 
     def test_atomic_success_and_user_state(self):
+        self.db.articles.update_one({"_id": self.id}, {"$set": {"first_downloaded": p.EPOCH}})
         p.queue_redownload(self.db, [1])
         states = list(self.db.read_state.find()), list(self.db.bookmarks.find())
         def fetch(*args):
@@ -75,6 +76,7 @@ class RedownloadTests(unittest.TestCase):
         self.assertIn("Replacement article content", row["cooked"])
         self.assertIn("Replacement article content", row["markdown"])
         self.assertEqual(row["read_seq"], self.original["read_seq"])
+        self.assertEqual(row["first_downloaded"], p.EPOCH)
         self.assertEqual(row["sources"], [1, 2])
         self.assertEqual(states, (list(self.db.read_state.find()), list(self.db.bookmarks.find())))
 
@@ -131,6 +133,7 @@ class RedownloadTests(unittest.TestCase):
         self.assertEqual(p.queue_redownload(self.db, [1]), 2)
         with patch.object(p, "fetch", return_value=(self.fresh, None, "text/html")), patch.object(p.time, "sleep"):
             self.assertEqual(p.download(self.db, [1], limit=None), 2)
+        self.assertEqual(self.row(failed)["first_downloaded"], self.row(failed)["download"]["completed"])
         for identifier in (self.id, failed):
             self.assertEqual(self.row(identifier)["download"]["status"], "succeeded")
             self.assertIn("Replacement", self.row(identifier)["cooked"])

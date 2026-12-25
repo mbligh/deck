@@ -42,8 +42,8 @@ class ReadState:
         # first become visible. Reserve contiguous blocks per source.
         rows = list(self.db.articles.aggregate([
             {"$match": {"download.status": "succeeded"}},
-            {"$project": {"sources": 1, "read_seq": 1, "download.completed": 1, "inserted": 1}},
-            {"$sort": {"download.completed": 1, "inserted": 1, "_id": 1}}]))
+            {"$project": {"sources": 1, "read_seq": 1, "first_downloaded": 1, "inserted": 1}},
+            {"$sort": {"first_downloaded": 1, "inserted": 1, "_id": 1}}]))
         if allocate:
             self.allocate(rows)
         return rows, self.states()

@@ -37,8 +37,10 @@ class DashboardTest(unittest.TestCase):
         pending = self.db.articles.insert_one({
             "sources": [1], "inserted": early, "download": {"status": "pending"}}).inserted_id
         data = DashboardData(self.db)
-        self.assertEqual(self.db.articles.find_one({"_id": self.id})["download"]["completed"], middle)
-        self.assertNotIn("completed", self.db.articles.find_one({"_id": pending})["download"])
+        self.assertEqual(self.db.articles.find_one({"_id": self.id})["first_downloaded"], middle)
+        self.assertNotIn("first_downloaded", self.db.articles.find_one({"_id": pending}))
+        self.db.articles.update_one({"_id": self.id}, {"$set": {"download.completed": late + timedelta(days=1)}})
+        data = DashboardData(self.db)
         for view in ("all", "unarchived"):
             first = data.list([1], 0, view=view, limit=1)["articles"][0]
             self.assertEqual(first["id"], str(delayed))
@@ -46,6 +48,14 @@ class DashboardTest(unittest.TestCase):
             self.assertTrue(first["date"].startswith("2026-01-01"))
             self.assertEqual(data.list([1], 1, view=view, limit=1)["articles"][0]["id"], str(self.id))
             self.assertEqual(data.refresh([1], view, 1)["articles"][0]["id"], str(delayed))
+
+    def test_video_seed_ignores_feed_refresh_time(self):
+        indexed = datetime(2026, 1, 1)
+        self.db.articles.update_one({"_id": self.id}, {"$set": {
+            "inserted": indexed, "download.content_type": "application/rss+xml",
+            "download.completed": indexed + timedelta(days=14)}})
+        DashboardData(self.db)
+        self.assertEqual(self.db.articles.find_one()["first_downloaded"], indexed)
 
     def test_sources_and_list(self):
         self.assertEqual(self.data.sources()["total"], 2)

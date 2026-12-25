@@ -66,7 +66,7 @@ No local database fallback exists.
 | --- | --- |
 | `folders` | Numeric immutable `_id`, mutable `name`, derived case-folded `name_key` |
 | `subscriptions` | Numeric immutable `_id`, `name`, `name_key`, numeric `folder_id`, `format`, `urls` array, `time_enabled`, optional `rss_filter` |
-| `articles` | BSON ObjectId, unique normalized `url`, numeric `sources` array, title, summary, time, inserted, last_seen, source_metadata, download/parse state, raw_html, raw_html_encoding, cooked, markdown, read_seq; optional thumbnail |
+| `articles` | BSON ObjectId, unique normalized `url`, numeric `sources` array, title, summary, time, inserted, first_downloaded, last_seen, source_metadata, download/parse state, raw_html, raw_html_encoding, cooked, markdown, read_seq; optional thumbnail |
 | `bookmarks` | One document per bookmarked article and user, composite `_id: {user, article}`, indexed user and BSON article ObjectId; independent of read state |
 | `read_state` | Composite `_id` object {user, source}, plus user, numeric source ID, read_through, read_ranges |
 | `archive_state` | Separate per-user/source compact archive ranges using the same read_seq and range representation as read_state; absent means unarchived |
@@ -457,11 +457,13 @@ Deck's web interface still updates when the dashboard is updated.
   The default is 100%. Narrower settings center the article with black side
   gutters. The browser stores the preference locally for screen reading.
 - Only download.status=succeeded articles are visible, even if parsing failed.
-  Lists sort by successful download time (download.completed) descending,
-  then insertion time and ID descending. Dashboard startup seeds missing
-  completion dates from inserted for successful downloads only. Publication
-  dates remain visible. Successful explicit redownloads move articles up,
-  while indexing, reparsing and compaction preserve completion dates.
+  Lists sort by first_downloaded descending, then inserted and ID descending.
+  The first successful download or metadata-only video import sets this
+  timestamp atomically. Reindexing, reparsing and explicit redownloads
+  preserve it. Dashboard startup seeds missing values for successful articles
+  from download.completed (fallback inserted), preferring inserted for
+  YouTube RSS entries because older indexers rewrote their completion dates.
+  Publication dates remain visible.
   500 items per page, then Load More. All articles and each folder/source
   have selectable lists. Sidebar counts represent the active view (unarchived,
   bookmarked or all). All articles displays the sum of active source counts

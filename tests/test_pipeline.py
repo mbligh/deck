@@ -656,6 +656,8 @@ class YouTubeTests(unittest.TestCase):
             self.assertIn("Hello", row["markdown"])
             self.assertNotIn("bad()", row["cooked"])
             self.assertNotIn("raw_html", row)
+            first = row["download"]["completed"]
+            self.assertEqual(row["first_downloaded"], first)
             db.articles.update_one({}, {"$set": {"download.completed": p.EPOCH}})
             p.index_entries(source, db)
             self.assertEqual(db.articles.find_one()["download"]["completed"], p.EPOCH)
@@ -667,6 +669,7 @@ class YouTubeTests(unittest.TestCase):
             self.assertEqual(row["parse"]["status"], "succeeded")
             self.assertEqual(row["sources"], ["Video"])
             self.assertEqual(row["download"]["completed"], p.EPOCH)
+            self.assertEqual(row["first_downloaded"], first)
             db.articles.update_one({}, {"$set": {"download.status": "pending", "download.next_attempt": p.EPOCH}})
             self.assertTrue(p.download_one(db, row, p.SitePolicy(), Mock()))
             self.assertEqual(db.sites.count_documents({}), 0)

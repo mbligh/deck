@@ -405,6 +405,8 @@ def store_youtube(db, article, guard):
     # Reindex, reparse and compaction refresh metadata for existing videos.
     if article.get("download", {}).get("status") == "succeeded":
         fields.pop("download.completed")
+    elif article.get("first_downloaded") is None:
+        fields["first_downloaded"] = fields["download.completed"]
     return db.articles.update_one(guard, {"$set": fields, "$unset": {
         "raw_html": "", "raw_html_encoding": "", "download.token": "", "download.lease_until": "",
         "download.next_attempt": "", "parse.error": "", "parse.html": "", "parse.text": ""}})
@@ -528,7 +530,7 @@ def index_entries(source, db=None, *, dry_run=False):
             except DuplicateKeyError:
                 db.articles.update_one({"url": url}, update)
             if youtube_video_id(url):
-                article = db.articles.find_one({"url": url}, {"url": 1, "summary": 1, "download": 1})
+                article = db.articles.find_one({"url": url}, {"url": 1, "summary": 1, "download": 1, "first_downloaded": 1})
                 if article:
                     store_youtube(db, article, {"_id": article["_id"], "download": article["download"],
                         "summary": article.get("summary")})
@@ -643,6 +645,8 @@ def claim(db, candidate, stamp, token):
 
 
 def finish(db, article, token, fields):
+    if fields.get("download.status") == "succeeded" and article.get("first_downloaded") is None:
+        fields = {**fields, "first_downloaded": fields.get("download.completed") or now()}
     unset = {"download.token": "", "download.lease_until": ""}
     if fields.get("download.status") in ("succeeded", "failed"):
         unset["download.next_attempt"] = ""
