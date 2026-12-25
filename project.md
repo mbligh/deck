@@ -50,7 +50,7 @@ RSS/Atom / custom source
 | `dashboard/read_state.py` | Shared compact per-user/per-source read and archive sequence ranges |
 | `dashboard/discovery.py` | Feed URL autodiscovery and external feed-directory search |
 | `dashboard/static/` | Shared browser UI with three-pane desktop and full-screen mobile layouts |
-| `android/` | Android app with server setup, full-screen Deck screens, system Back, browser links, file pickers and printing |
+| `android/` | Shared mobile UI, public dashboard client and internal direct Atlas reader, system Back, browser links and printing |
 | `metadata/sites.json` | Site throttling and exact-host parser overrides; identical configuration required across workers |
 | `article_parsers.py`, `readability_extract.js` | Configurable extractor selection; offline Node/JSDOM invocation of pinned Mozilla Readability |
 | `metadata/sources`, historical data/metadata exports | Legacy migration/reference material, **not** the active source registry |
@@ -378,26 +378,39 @@ JSON POSTs, with bounded request size.
 The dashboard favicon and Android launcher use the same red RSS artwork. Keep
 `dashboard/static/favicon.png` and `res/mipmap-xxxhdpi/deck_icon.png` in sync.
 
-The Android app connects to the same dashboard over a trusted LAN or VPN.
-Install Deck from its Google Play internal testing invitation once the track is
-set up, or get `Deck.apk` from [GitHub releases](https://github.com/mbligh/deck/releases).
-Update the server to a revision that serves `/mobile` and enter its dashboard
-address in the app (for example, `http://slagg:8788` or its LAN IP). The server
-keeps the same Atlas-backed read history, archives, bookmarks and subscriptions
-for the web and Android clients using the same dashboard process/profile. The
-app requires a server connection.
+The internal Play build runs independently of the home dashboard. It needs
+internet access to Atlas. The index and download jobs still supply new articles.
+The Android app bundles the mobile UI at a private WebView origin and uses
+an origin-scoped message channel for reader operations. Only the four static
+UI assets are served to the WebView. A serialized worker runs the shared
+`dashboard/reader.py` and `dashboard/read_state.py` with Chaquopy and the
+portable PyMongo driver. The connection uses the standard Atlas seed list
+(to avoid SRV resolution through /etc/resolv.conf), verified TLS, the
+`deck-android` database account and the same `mbligh` reader profile as desktop.
+Update the seed list if the Atlas replica set changes.
+
+The account needs read access to articles, subscriptions, folders and schema,
+and read/write on read_state, archive_state and bookmarks in the deck database.
+Only active subscriptions supply names. Bookmarks from retired feeds retain
+their numeric source IDs. The app supports filtering, reading, archiving,
+bookmarks, displaying RSS URLs and Android print (including Save as PDF).
+Manage subscriptions and view feed health through the dashboard.
+
+The public [GitHub APK](https://github.com/mbligh/deck/releases) and initial
+Play bootstrap bundle remain dashboard clients. Enter a trusted LAN dashboard
+address such as `http://slagg:8788`. These clients load `/mobile` from that server.
 
 On Android, the dark mobile layout shows feeds, the article list or the reader
 one at a time, including in landscape. Back returns to the list or feeds.
 Previous/next buttons move through articles. In the article list, swipe an
 article left or right to archive it without opening it. The row follows the
 drag, revealing an Archive cue that highlights at the threshold. A shorter
-drag snaps back. The ellipsis buttons open feed and folder controls. Feed discovery, OPML, view filters and
+drag snaps back. The ellipsis buttons open feed and folder controls. In dashboard mode, feed discovery, OPML, view filters and
 source health use the same dashboard code as desktop. Links in articles open
 in the system browser. The app uses Android's printing and file pickers.
 Save uses the dashboard's PDF exporter and paper-size setting.
 
-The app opens only the selected dashboard's `/mobile` page in its WebView.
+In dashboard mode the app opens only the selected dashboard's `/mobile` page in its WebView.
 Android actions use a message channel scoped to that page's origin. HTTP is
 available for the LAN/VPN dashboard. With a TLS reverse proxy, use its external
 address in the app and run the backend with, for example,
@@ -443,6 +456,24 @@ Bundle alongside the APK. To bootstrap the Play track:
    `ENABLE_DECK_PLAY_UPLOAD` to `true` and run Deck Android on `main` again.
    The next successful build publishes automatically to the internal track.
    Play delivers subsequent updates to enrolled testers.
+
+For direct Atlas releases set the repository secret with
+`gh secret set DECK_MONGODB_PASSWORD --repo mbligh/deck` before enabling
+Play uploads. The private build targets arm64-v8a and x86_64. To build locally
+with Python 3.12 in the android directory, run:
+
+```sh
+python3.12 -m pip install --only-binary=:all: --no-compile --target app/build/atlas-deps -r app/src/atlas/requirements.txt
+./gradlew -PdirectAtlas lintRelease bundleRelease
+```
+
+This produces an unconfigured bundle. The isolated Play job fills the empty
+password asset after the build and before signing. Never publish the configured
+bundle as an Actions artifact or a GitHub release. The password is recoverable
+by anyone with the installed build. Limit testers to trusted users, never
+promote it to production, and rotate the Atlas password and rebuild if a device
+or bundle is lost. The public APK and any downloadable bootstrap artifacts
+contain no Atlas password.
 
 The Play upload key is separate from the GitHub APK signing key. Existing
 installations of the GitHub preview need a one-time uninstall before installing
@@ -568,9 +599,9 @@ Main API routes:
 ### Read and archive tracking
 
 One record per user/source, using a contiguous high-water mark plus inclusive
-merged read_ranges for exceptions. Stable sequence numbers are allocated lazily
-in batches when successful downloads become visible, in oldest-first download
-order for the initial batch. Late downloads receive new sequence numbers
+merged read_ranges for exceptions. The downloader assigns missing sequence numbers
+in batches at the end of a non-preview run in oldest-first download order.
+The dashboard can still allocate on demand. The phone never allocates sequences. Late downloads receive new sequence numbers
 regardless of publication date; never renumber a source after allocation.
 
 Shared articles are considered read if **any** source membership is read.
@@ -608,9 +639,10 @@ memberships) synchronously after success. Periodic refresh reconciles full
 counts and sequence metadata. Bulk mark-read, bulk archive and bookmark changes still
 return complete counts; bulk archive advances the selected source ranges in
 archive_state using the same metadata snapshot for the returned counts. This is appropriate for the current small database, but whole-catalog scans
-may become a scaling concern. One dashboard process serializes read/archive-state
-writes; multi-process/multi-user concurrency and authentication are not yet
-designed as production features.
+may become a scaling concern. Read and archive updates compare the previous
+intervals before writing and retry when a phone and desktop edit the same source.
+Each source is updated separately. The dashboard remains single-profile and
+requires a trusted network.
 
 ## Operations and maintenance
 

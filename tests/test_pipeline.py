@@ -68,6 +68,7 @@ class QueueTests(unittest.TestCase):
         self.assertIn("DOWNLOAD SUCCEEDED https://example.com/a:", output.getvalue())
         self.assertIn("parse succeeded", output.getvalue())
         self.assertIn("succeeded=1, failed=0, retry=0", output.getvalue())
+        self.assertTrue(self.db.articles.find_one()["read_seq"])
 
     def test_normalization(self):
         self.assertEqual(p.normalize_url("HTTPS://EXAMPLE.com:443/a?id=1&utm_source=test#x"),

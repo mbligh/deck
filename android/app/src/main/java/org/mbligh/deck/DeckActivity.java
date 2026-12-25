@@ -37,6 +37,10 @@ import android.window.OnBackInvokedDispatcher;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Locale;
@@ -46,6 +50,14 @@ public final class DeckActivity extends Activity {
     static final int SAVE_EXPORT = 2;
     private static final int BACKGROUND = Color.rgb(21, 23, 25);
 
+    interface LocalReader {
+        String request(String payload) throws IOException;
+    }
+
+    // One serialized client across activity recreation. No listening socket.
+    private static final ExecutorService REQUESTS = Executors.newSingleThreadExecutor();
+    private static final String LOCAL = "https://deck.invalid";
+    private LocalReader local;
     private FrameLayout root;
     private WebView web;
     private WebMessagePort port;
@@ -73,7 +85,12 @@ public final class DeckActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
         }
-        origin = getPreferences(MODE_PRIVATE).getString("origin", null);
+        if (getApplication() instanceof LocalReader reader) {
+            local = reader;
+            origin = LOCAL;
+        } else {
+            origin = getPreferences(MODE_PRIVATE).getString("origin", null);
+        }
         if (origin == null) showConnectionScreen("Enter the address of your Deck server.");
         else connect();
     }
@@ -105,6 +122,7 @@ public final class DeckActivity extends Activity {
             retry.setOnClickListener(view -> connect());
             panel.addView(retry);
         }
+        if (local != null) return;
         Button settings = new Button(this);
         settings.setText(origin == null ? "Set server address" : "Change server address");
         settings.setOnClickListener(view -> serverSettings());
@@ -163,6 +181,27 @@ public final class DeckActivity extends Activity {
         }
     }
 
+    private WebResourceResponse localAsset(String url) {
+        String file;
+        String type;
+        switch (url) {
+            case LOCAL + "/mobile" -> { file = "index.html"; type = "text/html"; }
+            case LOCAL + "/style.css" -> { file = "style.css"; type = "text/css"; }
+            case LOCAL + "/app.js" -> { file = "app.js"; type = "text/javascript"; }
+            case LOCAL + "/favicon.png" -> { file = "favicon.png"; type = "image/png"; }
+            default -> { return new WebResourceResponse("text/plain", "utf-8", null); }
+        }
+        try {
+            var headers = new HashMap<String, String>();
+            headers.put("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
+                    + "style-src 'self' 'unsafe-inline'; img-src https:; base-uri 'none'");
+            headers.put("Cache-Control", "no-store");
+            return new WebResourceResponse(type, "utf-8", 200, "OK", headers, getAssets().open(file));
+        } catch (IOException error) {
+            return new WebResourceResponse("text/plain", "utf-8", null);
+        }
+    }
+
     private void connect() {
         closeWeb();
         String page = origin + "/mobile";
@@ -180,6 +219,12 @@ public final class DeckActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (local == null || !"deck.invalid".equals(request.getUrl().getHost())) return null;
+                return localAsset(request.getUrl().toString());
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (!request.isForMainFrame() || page.equals(request.getUrl().toString())) return false;
                 if (request.hasGesture()) openLink(request.getUrl().toString());
@@ -190,7 +235,8 @@ public final class DeckActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame())
-                    connectionFailed(view, "Unable to reach " + origin + ". Check your LAN or VPN connection.");
+                    connectionFailed(view, local != null ? "Unable to open the built-in reader." :
+                            "Unable to reach " + origin + ". Check your LAN or VPN connection.");
             }
 
             @Override
@@ -277,14 +323,31 @@ public final class DeckActivity extends Activity {
         try {
             JSONObject action = new JSONObject(payload);
             switch (action.optString("action")) {
-                case "settings" -> serverSettings();
+                case "reader" -> {
+                    if (local == null || !action.has("id")) return;
+                    WebMessagePort reply = port;
+                    REQUESTS.execute(() -> {
+                        String response;
+                        try {
+                            response = local.request(payload);
+                        } catch (IOException | RuntimeException error) {
+                            response = "{\"id\":" + action.optInt("id") +
+                                    ",\"error\":\"Unable to start the Atlas reader. Check the Play build.\"}";
+                        }
+                        WebMessage result = new WebMessage(response);
+                        runOnUiThread(() -> {
+                            if (view == web && port == reply) reply.postMessage(result);
+                        });
+                    });
+                }
+                case "settings" -> { if (local == null) serverSettings(); }
                 case "open" -> openLink(action.optString("url"));
                 case "print" -> {
                     PrintManager manager = getSystemService(PrintManager.class);
                     String title = DeckExport.filename(action.optString("title"));
                     if (manager != null) manager.print(title, view.createPrintDocumentAdapter(title), null);
                 }
-                case "opml", "pdf" -> exporter.request(origin, action);
+                case "opml", "pdf" -> { if (local == null) exporter.request(origin, action); }
                 default -> { }
             }
         } catch (JSONException ignored) {

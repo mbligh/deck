@@ -1,5 +1,6 @@
 """Compact per-user, per-source sequence state for read and archive flags."""
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 USER = "mbligh"
 
@@ -48,13 +49,25 @@ class ReadState:
             self.allocate(rows)
         return rows, self.states()
 
-    def allocate(self, rows):
+    def allocate_pending(self, sources):
+        # Cover new feed-only items and shared articles as well as downloads.
+        # A source-scoped run must leave other sources' sequences alone.
+        query = {"download.status": "succeeded"}
+        if sources:
+            query["$or"] = [{"sources": n, f"read_seq.{n}": {"$exists": False}} for n in sources]
+        rows = self.db.articles.aggregate([
+            {"$match": query},
+            {"$project": {"sources": 1, "read_seq": 1, "first_downloaded": 1, "inserted": 1}},
+            {"$sort": {"first_downloaded": 1, "inserted": 1, "_id": 1}}])
+        self.allocate(rows, sources=sources)
+
+    def allocate(self, rows, *, sources=None):
         """Assign missing sequences in just the supplied article metadata."""
         missing = {}
         for row in rows:
             seqs = row.setdefault("read_seq", {})
             for name in set(row.get("sources", [])):
-                if str(name) not in seqs:
+                if (not sources or name in sources) and str(name) not in seqs:
                     missing.setdefault(name, []).append(row)
         for name, pending in missing.items():
             field = "read_seq." + str(name)
@@ -88,13 +101,30 @@ class ReadState:
 
     is_read = is_set  # Existing read-state callers.
 
-    def set(self, name, seq, read):
+    def _update(self, name, transform):
+        # A phone and a dashboard can both edit the same source. Retry if
+        # either interval field changed after we read it.
         key = {"_id": {"user": self.user, "source": name}}
-        old = self.collection.find_one(key) or {}
-        previous = contains(old, seq)
-        if previous != read:
-            self.collection.update_one(key, {"$set": {"user": self.user, "source": name, **change(old, seq, read)}}, upsert=True)
-        return previous
+        for _ in range(8):
+            old = self.collection.find_one(key)
+            fields = transform(old or {})
+            if fields is None:
+                return old or {}
+            if old is None:
+                try:
+                    self.collection.insert_one({**key, "user": self.user, "source": name, **fields})
+                    return {}
+                except DuplicateKeyError:
+                    continue
+            guard = {**key, "read_through": old.get("read_through"), "read_ranges": old.get("read_ranges")}
+            if self.collection.update_one(guard, {"$set": fields}).matched_count:
+                return old
+        raise PyMongoError("Concurrent reader changes. Retry.")
+
+    def set(self, name, seq, read):
+        def update(old):
+            return None if contains(old, seq) == read else change(old, seq, read)
+        return contains(self._update(name, update), seq)
 
     def mark_all(self, rows, names):
         maxima = {}
@@ -104,9 +134,8 @@ class ReadState:
                 if not names or name in names:
                     maxima[name] = max(seq, maxima.get(name, 0))
         for name, seq in maxima.items():
-            key = {"_id": {"user": self.user, "source": name}}
-            old = self.collection.find_one(key) or {}
-            through = max(seq, old.get("read_through", 0))
-            ranges = [[max(lo, through + 1), hi] for lo, hi in old.get("read_ranges", []) if hi > through]
-            self.collection.update_one(key, {"$set": {"user": self.user, "source": name, "read_through": through, "read_ranges": ranges}}, upsert=True)
-
+            def advance(old, seq=seq):
+                through = max(seq, old.get("read_through", 0))
+                ranges = [[max(lo, through + 1), hi] for lo, hi in old.get("read_ranges", []) if hi > through]
+                return {"read_through": through, "read_ranges": ranges}
+            self._update(name, advance)

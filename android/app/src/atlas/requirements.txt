@@ -1,0 +1,4 @@
+pymongo==4.20.3
+dnspython==2.9.2
+beautifulsoup4==4.15.0
+certifi==2026.11.20

@@ -1,5 +1,6 @@
 plugins {
     id 'com.android.application' version '8.13.2'
+    id 'com.chaquo.python' version '17.2.0' apply false
 }
 
 android {
@@ -18,4 +19,48 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+// Only the internal bundle includes the local reader. The Play signing job
+// replaces an empty asset after Gradle has finished, outside its caches.
+if (project.hasProperty('directAtlas')) {
+    apply plugin: 'com.chaquo.python'
+    android.defaultConfig {
+        manifestPlaceholders.applicationClass = 'org.mbligh.deck.AtlasApplication'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    android.sourceSets.main {
+        java.srcDir 'src/atlas/java'
+        assets.srcDirs 'src/atlas/assets', '../../dashboard/static'
+    }
+    // PyMongo provides a portable implementation alongside optional native
+    // extensions. Copy only Python sources, CA roots and package metadata.
+    def reader = tasks.register('stageReader', Sync) {
+        from('../..') {
+            include 'catalog.py', 'dashboard/__init__.py', 'dashboard/reader.py', 'dashboard/read_state.py'
+        }
+        from('src/atlas/python') { include '**/*.py' }
+        from('build/atlas-deps') {
+            include '**/*.py', '**/*.pem', '**/*.dist-info/**'
+            exclude '**/tests/**', '**/RECORD'
+        }
+        into layout.buildDirectory.dir('reader')
+        doFirst {
+            if (!file('build/atlas-deps/pymongo/__init__.py').exists())
+                throw new GradleException('Install src/atlas/requirements.txt into app/build/atlas-deps first')
+        }
+    }
+    chaquopy {
+        defaultConfig {
+            version = '3.12'
+        }
+        sourceSets.getByName('main') {
+            srcDir('build/reader')
+        }
+    }
+    tasks.configureEach {
+        if (name.startsWith('merge') && name.endsWith('PythonSources')) dependsOn reader
+    }
+} else {
+    android.defaultConfig.manifestPlaceholders.applicationClass = 'android.app.Application'
 }

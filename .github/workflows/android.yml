@@ -24,6 +24,9 @@ jobs:
           packages: platforms;android-36 build-tools;35.0.0
           log-accepted-android-sdk-licenses: false
       - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - name: Build and lint
         working-directory: android
         env:
@@ -33,6 +36,22 @@ jobs:
           export DECK_VERSION_CODE="$((10000 + RUN_NUMBER * 1000 + RUN_ATTEMPT))"
           export DECK_VERSION_NAME="1.0.$RUN_NUMBER.$RUN_ATTEMPT"
           ./gradlew --no-daemon lintRelease assembleRelease bundleRelease
+          cp app/build/outputs/bundle/release/app-release.aab server.aab
+          python -m pip install --only-binary=:all: --no-compile --target app/build/atlas-deps -r app/src/atlas/requirements.txt
+          ./gradlew --no-daemon -PdirectAtlas lintRelease bundleRelease
+          python -S - <<'PYTHON'
+          import io, sys, zipfile
+          sys.path.insert(0, "app/build/reader")
+          import atlas_reader, pymongo
+          assert not pymongo.has_c()
+          with zipfile.ZipFile("app/build/outputs/apk/release/app-release-unsigned.apk") as apk:
+              assert "assets/deck-password" not in apk.namelist()
+          with zipfile.ZipFile("app/build/outputs/bundle/release/app-release.aab") as bundle:
+              assert bundle.read("base/assets/deck-password") == b""
+              with zipfile.ZipFile(io.BytesIO(bundle.read("base/assets/chaquopy/app.imy"))) as reader:
+                  assert "certifi/cacert.pem" in reader.namelist()
+                  assert any(n.startswith("atlas_reader.") for n in reader.namelist())
+          PYTHON
       - uses: actions/upload-artifact@v6
         with:
           name: Deck-unsigned
@@ -43,7 +62,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           name: Deck-play-unsigned
-          path: android/app/build/outputs/bundle/release/app-release.aab
+          path: ${{ vars.ENABLE_DECK_PLAY_UPLOAD == 'true' && 'android/app/build/outputs/bundle/release/app-release.aab' || 'android/server.aab' }}
           if-no-files-found: error
           overwrite: true
 
@@ -132,8 +151,21 @@ jobs:
           UPLOAD_PASSWORD: ${{ secrets.DECK_PLAY_UPLOAD_PASSWORD }}
           PLAY_ACCOUNT: ${{ secrets.DECK_PLAY_SERVICE_ACCOUNT_JSON }}
           ENABLE_PLAY_UPLOAD: ${{ vars.ENABLE_DECK_PLAY_UPLOAD }}
+          HAS_ATLAS_PASSWORD: ${{ secrets.DECK_MONGODB_PASSWORD != '' }}
         run: |
           set -euo pipefail
+          if [ "$HAS_ATLAS_PASSWORD" = true ]; then
+            echo '::notice::Atlas password configured.'
+          elif [ "$ENABLE_PLAY_UPLOAD" = true ]; then
+            echo '::error::Set DECK_MONGODB_PASSWORD before enabling Play uploads.'
+            exit 1
+          fi
+          if [ "$ENABLE_PLAY_UPLOAD" != true ]; then
+            echo '::notice::Play upload disabled. Only the server bootstrap bundle will be signed.'
+            if [ -z "$PLAY_ACCOUNT" ]; then
+              echo '::notice::Play service account is missing.'
+            fi
+          fi
           if [ -z "$UPLOAD_KEY" ] && [ -z "$UPLOAD_PASSWORD" ] && [ "$ENABLE_PLAY_UPLOAD" != 'true' ]; then
             echo '::notice::Configure the Deck Play upload key to create a signed bundle.'
             exit 0
@@ -156,11 +188,31 @@ jobs:
         if: steps.config.outputs.sign == 'true'
         with:
           name: Deck-play-unsigned
+      # No checkout or Gradle in this job. Insert the password only after
+      # all public artifacts are complete, and never upload this file to GitHub.
+      - name: Configure private reader
+        if: steps.config.outputs.sign == 'true' && vars.ENABLE_DECK_PLAY_UPLOAD == 'true'
+        env:
+          DECK_MONGODB_PASSWORD: ${{ secrets.DECK_MONGODB_PASSWORD }}
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PYTHON'
+          import os, zipfile
+          key = "base/assets/deck-password"
+          password = os.environ["DECK_MONGODB_PASSWORD"].encode()
+          with zipfile.ZipFile("app-release.aab") as src, zipfile.ZipFile("private.aab", "x") as dest:
+              if not password or src.namelist().count(key) != 1 or src.read(key):
+                  raise SystemExit("Invalid internal bundle or missing password")
+              for info in src.infolist():
+                  dest.writestr(info, password if info.filename == key else src.read(info))
+          PYTHON
       - name: Sign and verify Play bundle
         if: steps.config.outputs.sign == 'true'
         env:
           UPLOAD_KEY: ${{ secrets.DECK_PLAY_UPLOAD_KEYSTORE_BASE64 }}
           UPLOAD_PASSWORD: ${{ secrets.DECK_PLAY_UPLOAD_PASSWORD }}
+          INPUT_BUNDLE: ${{ vars.ENABLE_DECK_PLAY_UPLOAD == 'true' && 'private.aab' || 'server.aab' }}
           UPLOAD_ALIAS: ${{ vars.DECK_PLAY_UPLOAD_KEY_ALIAS || 'deck' }}
         run: |
           set -euo pipefail
@@ -169,13 +221,13 @@ jobs:
           trap 'rm -f "$deck_keyfile"' EXIT
           printf '%s' "$UPLOAD_KEY" | base64 --decode > "$deck_keyfile"
           jarsigner -keystore "$deck_keyfile" -storetype PKCS12 \
-            -storepass:env UPLOAD_PASSWORD -signedjar Deck.aab app-release.aab "$UPLOAD_ALIAS"
+            -storepass:env UPLOAD_PASSWORD -signedjar Deck.aab "$INPUT_BUNDLE" "$UPLOAD_ALIAS"
           export LC_ALL=C
           jarsigner -verify -keystore "$deck_keyfile" -storetype PKCS12 \
             -storepass:env UPLOAD_PASSWORD Deck.aab "$UPLOAD_ALIAS" > verification.txt
           grep -q '^jar verified\.$' verification.txt
       - uses: actions/upload-artifact@v6
-        if: steps.config.outputs.sign == 'true'
+        if: steps.config.outputs.sign == 'true' && vars.ENABLE_DECK_PLAY_UPLOAD != 'true'
         with:
           name: Deck-play-bundle
           path: Deck.aab

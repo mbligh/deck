@@ -503,7 +503,7 @@ class DashboardTest(unittest.TestCase):
                 "download": {"status": "succeeded"}}).inserted_id)
         for identifier in ids:
             self.data.change_bookmark({"id": str(identifier), "bookmarked": True})
-        with patch("dashboard.server.ARTICLE_PAGE_SIZE", 2):
+        with patch("dashboard.reader.ARTICLE_PAGE_SIZE", 2):
             first = self.data.list([1], 0, view="bookmarked")
             second = self.data.list([1], 2, view="bookmarked")
             self.assertTrue(first["more"])

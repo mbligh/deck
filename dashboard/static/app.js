@@ -4,7 +4,27 @@ const sources = document.querySelector("#sources");
 const articles = document.querySelector("#articles");
 const reader = document.querySelector("#reader");
 const mobile = typeof window !== "undefined" && window.location?.pathname === "/mobile";
+const localReader = mobile && window.location.origin === "https://deck.invalid";
 let androidPort;
+let requestId = 0;
+const readerRequests = new Map();
+
+function readerRequest(path, body) {
+    return new Promise((resolve, reject) => {
+        const id = ++requestId;
+        const timer = setTimeout(() => {
+            readerRequests.delete(id);
+            reject(new Error("Atlas request timed out. Refresh to check the latest state."));
+        }, 60000);
+        readerRequests.set(id, result => {
+            clearTimeout(timer);
+            readerRequests.delete(id);
+            if (result.error) reject(new Error(result.error));
+            else resolve(result.data);
+        });
+        androidAction({action: "reader", id, path, body});
+    });
+}
 
 function showMobilePane(pane, focus = true) {
     if (!mobile) return;
@@ -55,6 +75,14 @@ function setupMobile() {
     window.addEventListener("message", e => {
         if (e.data !== "deck-android" || e.ports.length !== 1 || androidPort) return;
         androidPort = e.ports[0];
+        if (localReader) {
+            androidPort.onmessage = event => {
+                const result = JSON.parse(event.data);
+                readerRequests.get(result.id)?.(result);
+            };
+            loadSources();
+            return;
+        }
         const settings = document.querySelector("#mobile-settings");
         settings.hidden = false;
         settings.onclick = () => androidAction({action: "settings"});
@@ -161,6 +189,7 @@ function element(tag, text, cls) {
 }
 function message(where, text) { where.replaceChildren(element("div", text, "message")); }
 async function api(path, options) {
+    if (localReader) return readerRequest(path);
     const res = await fetch(path, options);
     if (!res.ok) throw new Error("HTTP " + res.status);
     return res.json();
@@ -267,9 +296,14 @@ function writeState(path, body) {
     refreshGeneration++;
     pendingWrites++;
     const job = readWrites.then(async () => {
-        const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || 'HTTP ' + response.status);
+        let data;
+        if (localReader) {
+            data = await readerRequest(path, body);
+        } else {
+            const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+            data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'HTTP ' + response.status);
+        }
         if (data.state_change) applyStateChange(data.state_change);
         else applyCounts(data);
     }).finally(() => { pendingWrites--; });
@@ -469,7 +503,7 @@ function showSourceMenu(e, id, currentSection, folderNames = null, folderName = 
     exclude.setAttribute("role", "menuitemcheckbox");
     exclude.setAttribute("aria-checked", String(excluded));
     exclude.onclick = () => change((excluded ? "include" : "exclude") + (folderNames ? "-folder" : ""));
-    menu.append(exclude);
+    if (!localReader) menu.append(exclude);
     const mark = element("button", "Archive all");
     mark.onclick = async () => {
         closeSourceMenu();
@@ -482,7 +516,7 @@ function showSourceMenu(e, id, currentSection, folderNames = null, folderName = 
         if (value !== null && value.trim() && value.trim() !== label)
             return change(folderNames ? "rename-folder" : "rename", undefined, value.trim());
     };
-    menu.append(rename);
+    if (!localReader) menu.append(rename);
     if (!folderNames) {
         const move = element("button", "Move to section ›", "submenu-trigger");
         move.setAttribute("aria-haspopup", "true");
@@ -519,7 +553,7 @@ function showSourceMenu(e, id, currentSection, folderNames = null, folderName = 
                 move.focus();
             }
         };
-        menu.append(move);
+        if (!localReader) menu.append(move);
         if (rssSources.has(id)) {
             const rss = element("button", "Show RSS URL…");
             rss.onclick = () => showSourceRSS(id);
@@ -529,7 +563,7 @@ function showSourceMenu(e, id, currentSection, folderNames = null, folderName = 
     }
     const del = element('button', folderNames ? 'Delete folder' : 'Delete feed');
     del.onclick = () => { if (window.confirm(folderNames ? 'Delete folder ' + label + ' and all its feeds? Downloaded articles will be kept.' : 'Remove subscription to ' + label + '? Downloaded articles will be kept.')) change(folderNames ? 'delete-folder' : 'delete'); };
-    menu.append(del);
+    if (!localReader) menu.append(del);
     mark.onmouseenter = rename.onmouseenter = del.onmouseenter = closeSourceSubmenu;
     document.body.append(menu);
     menu.style.left = Math.max(0, Math.min(e.clientX, innerWidth - menu.offsetWidth)) + 'px';
@@ -756,9 +790,11 @@ function addSourceControl() {
     viewMenu.append(viewToggle, viewOptions);
     const healthButton = element("button", "Source Health…");
     healthButton.onclick = () => { menu.open = false; showSourceHealth(); };
-    options.append(importButton, exportLink, markAll, healthButton, readerWidthControl());
+    if (localReader) options.append(markAll, readerWidthControl());
+    else options.append(importButton, exportLink, markAll, healthButton, readerWidthControl());
     menu.append(toggle, options);
-    toolbar.append(button, viewMenu, menu, input);
+    if (localReader) toolbar.append(viewMenu, menu);
+    else toolbar.append(button, viewMenu, menu, input);
     box.append(toolbar);
     document.addEventListener("click", e => {
         if (!menu.contains(e.target)) menu.open = false;
@@ -885,6 +921,7 @@ async function showSourceHealth() {
     await load();
 }
 async function loadSources(selectName = null, reload = false) {
+    if (localReader && !androidPort) return;
     refreshGeneration++;
     try {
         const data = await api("/api/sources");
@@ -1219,7 +1256,8 @@ function exportControls(article) {
         } catch (err) { window.alert("Cannot save PDF: " + err.message); }
         finally { save.disabled = false; }
     };
-    toolbar.append(print, save, paper);
+    if (localReader) toolbar.append(print);
+    else toolbar.append(print, save, paper);
     return toolbar;
 }
 

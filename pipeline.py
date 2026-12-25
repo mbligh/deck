@@ -23,6 +23,7 @@ from article_parsers import parser_for, extract_readability, ReadabilityError
 
 from bs4 import BeautifulSoup, Tag, NavigableString, Comment, MarkupResemblesLocatorWarning
 from pymongo import ReturnDocument
+from dashboard.read_state import ReadState
 from pymongo.errors import DuplicateKeyError
 import requests
 import trafilatura
@@ -2668,6 +2669,9 @@ def download(db, sources=None, *, dry_run=False, limit=100, policy=None):
             # Wait briefly for ordinary site cooldowns; long backoffs are
             # deferred to the next invocation.
             time.sleep(min(policy.default, 3))
+    # Make newly visible articles usable by read-only clients, including
+    # feed-only items and new memberships added by the indexer.
+    ReadState(db).allocate_pending(selected)
     remaining = sum(1 for article in candidates() if available(memberships(article)))
     print("Download results: " + ", ".join(f"{status}={outcomes.get(status, 0)}"
           for status in ("succeeded", "failed", "retry", "skipped", "changed"))
