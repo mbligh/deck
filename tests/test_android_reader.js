@@ -3,7 +3,14 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const {JSDOM} = require("jsdom");
+// The hosted Node binary does not search Debian's node-jsdom path.
+let JSDOM;
+try {
+    ({JSDOM} = require("jsdom"));
+} catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    ({JSDOM} = require("/usr/share/nodejs/jsdom"));
+}
 
 test("private mobile reader waits for Android and routes reads and writes through its port", async () => {
     const asset = name => fs.readFileSync(path.join(__dirname, "../dashboard/static", name), "utf8");
