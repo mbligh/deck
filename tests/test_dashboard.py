@@ -561,14 +561,14 @@ class DashboardTest(unittest.TestCase):
                 with urlopen(base + "/") as response:
                     page = response.read()
                     self.assertIn(b'id="deck"', page)
-                    self.assertIn(b'href="/favicon.svg"', page)
+                    self.assertIn(b'href="/favicon.png"', page)
                     self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
                 with urlopen(base + "/mobile") as response:
                     self.assertIn(b'id="mobile-toolbar"', response.read())
                     self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
-                with urlopen(base + "/favicon.svg") as response:
-                    self.assertEqual(response.headers.get_content_type(), "image/svg+xml")
-                    self.assertIn(b"<svg", response.read())
+                with urlopen(base + "/favicon.png") as response:
+                    self.assertEqual(response.headers.get_content_type(), "image/png")
+                    self.assertEqual(response.read(8), b"\x89PNG\r\n\x1a\n")
                 from unittest.mock import patch
                 request = Request(base + "/api/discover", data=json.dumps({"query": "ifixit"}).encode(),
                                   headers={"Origin": base, "Content-Type": "application/json"})

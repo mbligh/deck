@@ -26,7 +26,7 @@ from dashboard.pdf_export import PAPER, PDFError, pdf_filename, render_pdf
 STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/mobile": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
           "/app.js": ("app.js", "text/javascript"),
-          "/favicon.svg": ("favicon.svg", "image/svg+xml")}
+          "/favicon.png": ("favicon.png", "image/png")}
 PROJECTION = {k: 1 for k in ("title", "summary", "sources", "url", "time", "inserted", "first_downloaded")}
 VISIBLE_ARTICLES = {"download.status": "succeeded"}
 ARTICLE_PAGE_SIZE = 500

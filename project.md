@@ -375,6 +375,8 @@ feeds. **Never expose it publicly.** Mutating browser requests are same-origin
 JSON POSTs, with bounded request size.
 
 ### Android
+The dashboard favicon and Android launcher use the same red RSS artwork. Keep
+`dashboard/static/favicon.png` and `res/mipmap-xxxhdpi/deck_icon.png` in sync.
 
 The Android app connects to the same dashboard over a trusted LAN or VPN.
 Install Deck from its Google Play internal testing invitation once the track is
