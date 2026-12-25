@@ -452,9 +452,10 @@ Bundle alongside the APK. To bootstrap the Play track:
    on their devices and share the track's opt-in link. Each tester enrolls once.
 4. Give a Google Play Developer API service account access to Deck and
    permission to release to testing tracks. Store its JSON credentials as
-   `DECK_PLAY_SERVICE_ACCOUNT_JSON`. Set repository variable
-   `ENABLE_DECK_PLAY_UPLOAD` to `true` and run Deck Android on `main` again.
-   The next successful build publishes automatically to the internal track.
+   `DECK_PLAY_SERVICE_ACCOUNT_JSON`. Once both Play signing secrets, the service
+   account and the Atlas password are configured, pushes to `main` automatically
+   publish to internal testing. Set the repository variable `ENABLE_DECK_PLAY_UPLOAD`
+   to `false` to pause uploads or `true` to require all credentials explicitly.
    Play delivers subsequent updates to enrolled testers.
 
 For direct Atlas releases set the repository secret with
