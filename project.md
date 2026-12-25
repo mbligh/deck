@@ -457,7 +457,11 @@ Deck's web interface still updates when the dashboard is updated.
   The default is 100%. Narrower settings center the article with black side
   gutters. The browser stores the preference locally for screen reading.
 - Only download.status=succeeded articles are visible, even if parsing failed.
-  Lists are newest publication first with insertion time and ID tie-breakers;
+  Lists sort by successful download time (download.completed) descending,
+  then insertion time and ID descending. Dashboard startup seeds missing
+  completion dates from inserted for successful downloads only. Publication
+  dates remain visible. Successful explicit redownloads move articles up,
+  while indexing, reparsing and compaction preserve completion dates.
   500 items per page, then Load More. All articles and each folder/source
   have selectable lists. Sidebar counts represent the active view (unarchived,
   bookmarked or all). All articles displays the sum of active source counts
@@ -471,7 +475,7 @@ Deck's web interface still updates when the dashboard is updated.
 - While the dashboard is open, a 60-second asynchronous refresh checks Atlas
   for newly available articles and updated counts. It reveals newly nonempty
   sources/folders and merges the current view's loaded article prefix in
-  publication order without resetting the reader, selection, or displaced
+  download order without resetting the reader, selection, or displaced
   rows. Pagination is rebased against the server and deduplicated. Slow or
   failed checks do not interrupt navigation; overlapping polls and stale
   replies after navigation or read/archive/bookmark writes are discarded. The poll
@@ -561,7 +565,7 @@ Main API routes:
 
 One record per user/source, using a contiguous high-water mark plus inclusive
 merged read_ranges for exceptions. Stable sequence numbers are allocated lazily
-in batches when successful downloads become visible, in oldest-first time
+in batches when successful downloads become visible, in oldest-first download
 order for the initial batch. Late downloads receive new sequence numbers
 regardless of publication date; never renumber a source after allocation.
 
