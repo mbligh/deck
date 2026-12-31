@@ -1319,7 +1319,7 @@ async function loadDetail(id, mark = false) {
         page.append(content);
         reader.replaceChildren(page);
         checkArticleImages(content);
-        if (mark && !isRead) setRead(true);
+        if (mark && !isRead && a.state_ready !== false) setRead(true);
     } catch (err) {
         if (version === detailVersion) message(reader, "Cannot load article: " + err.message);
     }

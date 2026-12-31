@@ -49,6 +49,14 @@ class ReadState:
             self.allocate(rows)
         return rows, self.states()
 
+    def allocate_article(self, identifier):
+        """Prepare a just-completed download for independent readers."""
+        row = self.db.articles.find_one(
+            {"_id": identifier, "download.status": "succeeded"},
+            {"sources": 1, "read_seq": 1})
+        if row is not None:
+            self.allocate([row])
+
     def allocate_pending(self, sources):
         # Cover new feed-only items and shared articles as well as downloads.
         # A source-scoped run must leave other sources' sequences alone.

@@ -87,6 +87,10 @@ def article_meta(row):
             "date": (date if date.tzinfo else date.replace(tzinfo=datetime.timezone.utc)).isoformat() if isinstance(date, datetime.datetime) else None}
 
 
+class ArticleIndexing(ValueError):
+    """A downloaded article is waiting for its stable state sequences."""
+
+
 class Reader:
     def __init__(self, db, user=USER, *, allocate_sequences=False):
         catalog.require_ready(db)
@@ -149,7 +153,7 @@ class Reader:
         metadata = self.sequence_metadata(row)
         if not {str(n) for n in metadata["sources"]}.issubset(metadata["read_seq"]):
             if not self.allocate_sequences:
-                raise ValueError("Article still indexing. Refresh shortly.")
+                raise ArticleIndexing("Article still indexing. Refresh shortly.")
             self.read_state.allocate([metadata])
         self.sequence_cache[identifier] = metadata
         return metadata
@@ -360,7 +364,13 @@ class Reader:
             return None
         result = article_meta(row)
         with self.read_lock:
-            metadata = self.article_sequences(row["_id"], row=row)
+            # Read-only clients can display content even before sequence
+            # allocation. Only state changes require complete sequences.
+            if self.allocate_sequences:
+                metadata = self.article_sequences(row["_id"], row=row)
+            else:
+                metadata = self.sequence_metadata(row)
+                result["state_ready"] = {str(n) for n in metadata["sources"]}.issubset(metadata["read_seq"])
             result["read"] = self.read_state.is_read(metadata, self.read_state.states())
             result["archived"] = self.archive_state.is_set(metadata, self.archive_state.states())
             result["bookmarked"] = self.db.bookmarks.find_one({"_id": {"user": self.user, "article": row["_id"]}}, {"_id": 1}) is not None

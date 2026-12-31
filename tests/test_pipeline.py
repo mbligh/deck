@@ -70,6 +70,12 @@ class QueueTests(unittest.TestCase):
         self.assertIn("succeeded=1, failed=0, retry=0", output.getvalue())
         self.assertTrue(self.db.articles.find_one()["read_seq"])
 
+    def test_download_completion_allocates_before_batch_ends(self):
+        article = p.claim(self.db, self.article, p.now(), "test")
+        p.finish(self.db, article, "test", {"download.status": "succeeded"})
+        saved = self.db.articles.find_one({"_id": article["_id"]})
+        self.assertEqual(saved["read_seq"][str(self.source.id)], 1)
+
     def test_normalization(self):
         self.assertEqual(p.normalize_url("HTTPS://EXAMPLE.com:443/a?id=1&utm_source=test#x"),
                          "https://example.com/a?id=1")
@@ -116,6 +122,7 @@ class QueueTests(unittest.TestCase):
         p.index_entries(other, self.db)
         row = self.db.articles.find_one()
         self.assertEqual(set(row["sources"]), {"Example", "Other"})
+        self.assertEqual(set(row["read_seq"]), {"Example", "Other"})
         self.assertEqual(p.unpack_raw_html(row), raw)
         before = list(self.db.articles.find()), list(self.db.sites.find()), self.db.articles.index_information()
         p.index_entries(self.source, self.db, dry_run=True)

@@ -62,6 +62,9 @@ class AndroidReaderTest(unittest.TestCase):
     def test_no_privileged_writes_or_raw_queries(self):
         self.db.articles.update_many({}, {"$unset": {"read_seq": ""}})
         self.request("/api/sources")
+        detail = self.request("/api/articles/" + self.id)
+        self.assertEqual(detail["html"], "<p>Text</p>")
+        self.assertFalse(detail["state_ready"])
         for path, body in [("/api/archive", {"id": self.id, "archived": True}),
                            ("/api/source-action", {"action": "delete", "id": 1}),
                            ("/api/query", {"collection": "articles"})]:
@@ -69,6 +72,7 @@ class AndroidReaderTest(unittest.TestCase):
         self.assertFalse(self.db.read_counters.find_one())
         self.assertFalse(self.db.archive_state.find_one())
         ReadState(self.db).allocate_pending({1})
+        self.assertTrue(self.request("/api/articles/" + self.id)["state_ready"])
         self.request("/api/archive", {"id": self.id, "archived": True})
         self.assertNotIn("read_seq", self.db.articles.find_one({"sources": 2}))
 

@@ -6,7 +6,7 @@ import certifi
 from pymongo import MongoClient
 from pymongo.errors import OperationFailure, PyMongoError
 
-from dashboard.reader import Reader, ARTICLE_PAGE_SIZE
+from dashboard.reader import Reader, ARTICLE_PAGE_SIZE, ArticleIndexing
 
 # Standard Atlas seed list. Android has no resolv.conf for dnspython SRV lookups.
 SEEDS = [f"ac-67h1ssa-shard-00-0{i}.k6xhni1.mongodb.net:27017" for i in range(3)]
@@ -71,6 +71,8 @@ class Client:
             response["error"] = "Cannot reach Atlas. Check connectivity and IP access, then refresh."
         except RuntimeError:
             response["error"] = "Check the Deck database version."
+        except ArticleIndexing:
+            response["error"] = "This article is still being indexed. Try again after the downloader assigns its reading state."
         except (ValueError, KeyError):
             response["error"] = "Article or feed unavailable. Refresh and try again."
         return json.dumps(response, separators=(",", ":"))

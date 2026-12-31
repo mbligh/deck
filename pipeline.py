@@ -408,9 +408,12 @@ def store_youtube(db, article, guard):
         fields.pop("download.completed")
     elif article.get("first_downloaded") is None:
         fields["first_downloaded"] = fields["download.completed"]
-    return db.articles.update_one(guard, {"$set": fields, "$unset": {
+    result = db.articles.update_one(guard, {"$set": fields, "$unset": {
         "raw_html": "", "raw_html_encoding": "", "download.token": "", "download.lease_until": "",
         "download.next_attempt": "", "parse.error": "", "parse.html": "", "parse.text": ""}})
+    if result.matched_count:
+        ReadState(db).allocate_article(article["_id"])
+    return result
 
 
 def downloader_for(url):
@@ -537,6 +540,8 @@ def index_entries(source, db=None, *, dry_run=False):
                         "summary": article.get("summary")})
         count += 1
         print(f"{'PREVIEW' if dry_run else 'INDEX'} {source.name} {url}")
+    if not dry_run:
+        ReadState(db).allocate_pending({source.id})
     return count
 
 
@@ -652,9 +657,12 @@ def finish(db, article, token, fields):
     if fields.get("download.status") in ("succeeded", "failed"):
         unset["download.next_attempt"] = ""
         fields = {k: v for k, v in fields.items() if k != "download.next_attempt"}
-    return db.articles.update_one({"_id": article["_id"], "download.token": token,
-                                  "download.status": "downloading"},
+    result = db.articles.update_one({"_id": article["_id"], "download.token": token,
+                                    "download.status": "downloading"},
         {"$set": fields, "$unset": unset})
+    if result.matched_count and fields.get("download.status") == "succeeded":
+        ReadState(db).allocate_article(article["_id"])
+    return result
 
 
 class FetchFailure(Exception):

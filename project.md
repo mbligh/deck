@@ -601,8 +601,12 @@ Main API routes:
 
 One record per user/source, using a contiguous high-water mark plus inclusive
 merged read_ranges for exceptions. The downloader assigns missing sequence numbers
-in batches at the end of a non-preview run in oldest-first download order.
-The dashboard can still allocate on demand. The phone never allocates sequences. Late downloads receive new sequence numbers
+immediately when a download succeeds. Indexing also assigns sequences for new
+memberships on already downloaded articles. A final batch at the end of each
+non-preview download run repairs outstanding sequences in oldest-first download
+order. Android can display an article while allocation is pending, but postpones
+automatic read tracking until its sequences exist. The dashboard can still
+allocate on demand. The phone never allocates sequences. Late downloads receive new sequence numbers
 regardless of publication date; never renumber a source after allocation.
 
 Shared articles are considered read if **any** source membership is read.
