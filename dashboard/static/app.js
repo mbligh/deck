@@ -28,7 +28,19 @@ function readerRequest(path, body) {
 
 function showMobilePane(pane, focus = true) {
     if (!mobile) return;
+    const previousPane = deck.dataset.pane;
+    if (previousPane === "articles" && pane !== "articles") {
+        hiddenArticleAnchor = captureArticleAnchor();
+        hiddenArticleSelection = selectedItem?.articleId;
+    }
     deck.dataset.pane = pane;
+    let restoredSelection = false;
+    if (pane === "articles" && previousPane !== "articles") {
+        restoredSelection = restoreArticleAnchor(hiddenArticleAnchor) &&
+            hiddenArticleSelection === selectedItem?.articleId;
+        hiddenArticleAnchor = null;
+        hiddenArticleSelection = null;
+    }
     const reading = pane === "reader";
     document.querySelector("#mobile-back").hidden = pane === "sources";
     document.querySelector("#mobile-previous").hidden = !reading;
@@ -41,6 +53,7 @@ function showMobilePane(pane, focus = true) {
         document.querySelector("#mobile-title").textContent = "Deck";
     }
     if (focus) document.getElementById(pane).focus({preventScroll: true});
+    return restoredSelection;
 }
 
 function mobileBack() {
@@ -51,10 +64,10 @@ function mobileBack() {
     if (menu) { menu.open = false; return true; }
     if (deck.dataset.pane === "sources") return false;
     const fromReader = deck.dataset.pane === "reader";
-    showMobilePane(fromReader ? "articles" : "sources");
+    const restoredSelection = showMobilePane(fromReader ? "articles" : "sources");
     const button = fromReader ? selectedItem?.querySelector(".item-open") : selectedSource;
     button?.focus({preventScroll: true});
-    button?.scrollIntoView({block: "nearest"});
+    if (!restoredSelection) button?.scrollIntoView({block: "nearest"});
     return true;
 }
 
@@ -209,6 +222,7 @@ let readWrites = Promise.resolve();
 let viewMode = "unarchived";
 let lastCounts, readerBookmark, readerArchive;
 let refreshGeneration = 0, pendingWrites = 0, refreshing = false;
+let hiddenArticleAnchor, hiddenArticleSelection;
 const REFRESH_INTERVAL = 60000, PAGE_SIZE = 500;
 const pendingBookmarks = new Set();
 const pendingArchives = new Set();
@@ -1026,6 +1040,37 @@ function compareRows(a, b) {
     }
     return 0;
 }
+// Preserve the first visible article's exact viewport offset (including a
+// partially clipped row). Keep other visible rows as fallbacks if one is removed
+// while the mobile list is hidden behind the reader.
+function captureArticleAnchor() {
+    if (!articles.clientHeight) return null;
+    const top = articles.getBoundingClientRect().top + articles.clientTop;
+    const bottom = top + articles.clientHeight;
+    const anchors = [];
+    for (const row of articles.querySelectorAll(".item")) {
+        const rect = row.getBoundingClientRect();
+        if (!row.hidden && rect.bottom > top && rect.top < bottom)
+            anchors.push({id: row.articleId, offset: rect.top - top});
+    }
+    return anchors.length ? anchors : null;
+}
+function restoreArticleAnchor(anchors) {
+    if (!anchors || !articles.clientHeight) return false;
+    const rows = new Map(Array.from(articles.querySelectorAll(".item"), row => [row.articleId, row]));
+    const anchor = anchors.find(a => rows.has(a.id) && !rows.get(a.id).hidden);
+    if (!anchor) return false;
+    const top = articles.getBoundingClientRect().top + articles.clientTop;
+    const scroll = Math.max(0, articles.scrollTop +
+        rows.get(anchor.id).getBoundingClientRect().top - top - anchor.offset);
+    // A short list may not have enough scroll range to keep its former first
+    // row in place. Supply just enough trailing space to prevent clamping.
+    const end = articles.lastElementChild.getBoundingClientRect().bottom - top + articles.scrollTop;
+    const padding = scroll > 0 ? Math.max(0, Math.ceil(scroll + articles.clientHeight - end)) : 0;
+    articles.style.paddingBottom = padding ? padding + "px" : "";
+    articles.scrollTop = scroll;
+    return true;
+}
 async function refreshArticles() {
     if (refreshing || loadingList || crossingFeed || pendingWrites || !lastCounts) return;
     const generation = refreshGeneration;
@@ -1040,10 +1085,13 @@ async function refreshArticles() {
         const data = await api("/api/refresh?" + query, options);
         // Never apply a response for a superseded list or a concurrent mutation.
         if (generation !== refreshGeneration || loadingList || crossingFeed || pendingWrites) return;
+        // Capture at response time, not request time: the user may have scrolled
+        // while Atlas was responding. A hidden mobile pane is restored on return.
+        const anchor = captureArticleAnchor();
         applyCounts(data.counts);
         const known = new Map(rows.map(row => [row.articleId, row]));
         // Keep existing DOM nodes, including the selected and displaced rows.
-        // Insert new rows at their publication/insertion order, not arrival order.
+        // Insert new rows in download-time order with the existing tie-breakers.
         const incoming = data.articles.map(a => {
             const row = known.get(a.id);
             if (!row) return articleRow(a);
@@ -1077,6 +1125,7 @@ async function refreshArticles() {
         offset = data.articles.length;
         if (data.more && !more) articles.append(moreButton());
         else if (!data.more && more) more.remove();
+        restoreArticleAnchor(anchor);
         if (!selectedItem && incoming.length) {
             selectItem(incoming[0]);
             if (!mobile || deck.dataset.pane === "reader")
@@ -1098,8 +1147,11 @@ async function loadList(append = false, markFirst = false) {
         selectedItem = null;
         readerArchive = null;
         readerBookmark = null;
+        hiddenArticleAnchor = null;
+        hiddenArticleSelection = null;
         message(articles, "Loading articles…");
         message(reader, "Select an article.");
+        articles.style.paddingBottom = "";
         articles.scrollTop = 0;
     }
     const version = listVersion;

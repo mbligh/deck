@@ -512,7 +512,12 @@ Deck's web interface still updates when the dashboard is updated.
   for newly available articles and updated counts. It reveals newly nonempty
   sources/folders and merges the current view's loaded article prefix in
   download order without resetting the reader, selection, or displaced
-  rows. Pagination is rebased against the server and deduplicated. Slow or
+  rows. Both desktop and Android keep the first visible article anchored by ID
+  and pixel offset, even when the list was at the top. Arrivals above it remain
+  offscreen until the user scrolls up. Short lists retain enough trailing space
+  to avoid scroll clamping. Android saves the anchor while the reader hides the
+  list and restores it when returning; changing feeds resets the anchor.
+  Pagination is rebased against the server and deduplicated. Slow or
   failed checks do not interrupt navigation; overlapping polls and stale
   replies after navigation or read/archive/bookmark writes are discarded. The poll
   reads projected metadata only and does not hold the interactive read lock

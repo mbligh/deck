@@ -4,7 +4,7 @@ body { margin: 0; overflow: hidden; }
 #deck { display: grid; grid-template-columns: minmax(110px, var(--left, calc((100% - 10px) / 6))) 5px minmax(160px, var(--middle, calc((100% - 10px) / 3))) 5px minmax(240px,1fr); height: 100vh; height: 100dvh; width: 100%; overflow-x: auto; }
 #sources,#articles,#reader { min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; }
 #sources { background: #1b1e22; }
-#articles { background: #202328; }
+#articles { background: #202328; overflow-anchor: none; scrollbar-gutter: stable; }
 #reader { background: #151719; }
 .split { background: var(--edge); cursor: col-resize; touch-action: none; outline-offset: -2px; }
 .split:hover,.split:focus-visible,.split.dragging { background: #69a9e4; }

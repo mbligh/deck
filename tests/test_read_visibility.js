@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function setup({realDetail = false} = {}) {
+function setup({realDetail = false, mobileMode = false} = {}) {
     const callbacks = [], timers = [];
     function element(tag) {
         const classes = new Set();
@@ -14,7 +14,7 @@ function setup({realDetail = false} = {}) {
             set className(value) { classes.clear(); value.split(" ").forEach(v=>classes.add(v)); },
             classList: {add: v=>classes.add(v), remove: v=>classes.delete(v),
                 contains: v=>classes.has(v), toggle(v, on) { if(on) classes.add(v); else classes.delete(v); }},
-            addEventListener() {}, setAttribute(name, value) { this[name] = value; },
+            addEventListener() {}, focus() {}, scrollIntoView() {}, setAttribute(name, value) { this[name] = value; },
             append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } },
             insertBefore(node, before) {
                 node.parent = this;
@@ -25,16 +25,59 @@ function setup({realDetail = false} = {}) {
             remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); },
             replaceChildren(...nodes) { this.children = []; this.append(...nodes); },
             querySelectorAll(selector) { return this.children.filter(n=>n.classList.contains(selector.slice(1))); },
-            querySelector(selector) { return this.querySelectorAll(selector)[0]; },
+            querySelector(selector) { return this.querySelectorAll(selector)[0] || this.children.map(n => n.querySelector?.(selector)).find(Boolean); },
         };
     }
     const articleList = element("div"), reader = element("div");
+    const deck = element("main");
+    deck.dataset = {};
+    articleList.style = {};
+    // A minimal scroll layout with variable-height rows, a nonzero viewport
+    // origin, and actual scrollTop clamping (including short lists).
+    const height = node => node.articleId ? (node.articleId === "5" ? 77 : 50) : 30;
+    let scroll = 0, viewportHeight = 85;
+    const contentHeight = () => articleList.children.reduce((sum, node) => sum + height(node), 0);
+    Object.defineProperties(articleList, {
+        clientHeight: {
+            get: () => mobileMode && deck.dataset.pane !== "articles" ? 0 : viewportHeight,
+            set: value => { viewportHeight = value; }
+        },
+        clientTop: {value: 0},
+        lastElementChild: {get: () => articleList.children.at(-1)},
+        scrollTop: {
+            get: () => scroll,
+            set: value => {
+                const max = Math.max(0, contentHeight() + (parseFloat(articleList.style.paddingBottom) || 0) - articleList.clientHeight);
+                scroll = Math.min(max, Math.max(0, value));
+            }
+        }
+    });
+    articleList.getBoundingClientRect = () => ({top: 20, bottom: 20 + articleList.clientHeight});
+    const originalAppend = articleList.append, originalInsert = articleList.insertBefore;
+    function layout(node) {
+        node.getBoundingClientRect = () => {
+            const index = articleList.children.indexOf(node);
+            const top = 20 + articleList.children.slice(0, index).reduce((sum, row) => sum + height(row), 0) - scroll;
+            return {top, bottom: top + height(node)};
+        };
+    }
+    articleList.append = (...nodes) => { nodes.forEach(layout); originalAppend.call(articleList, ...nodes); };
+    articleList.insertBefore = (node, before) => { layout(node); originalInsert.call(articleList, node, before); };
     const count = {textContent:2};
     const source = {hidden:false, sourceNames:[1], querySelector:()=>count, hasAttribute:()=>true};
     const folder = {hidden:false, querySelectorAll:()=>[source]};
-    const sources = {querySelectorAll: selector=>selector.startsWith("details") ? [folder] : [source]};
+    const sources = {querySelectorAll: selector=>selector.startsWith("details") ? [folder] : [source],
+        querySelector: () => null, focus() {}};
+    const toolbar = new Map();
     const document = {
-        querySelector: selector=>({"#sources":sources,"#articles":articleList,"#reader":reader}[selector] || {}),
+        querySelector(selector) {
+            const known = {"#deck":deck,"#sources":sources,"#articles":articleList,"#reader":reader};
+            if (selector in known) return known[selector];
+            if (selector === "dialog[open]") return null;
+            if (!toolbar.has(selector)) toolbar.set(selector, element("button"));
+            return toolbar.get(selector);
+        },
+        getElementById(id) { return this.querySelector("#" + id); },
         querySelectorAll:()=>[], addEventListener(type, callback){ if (type === "keydown") callbacks.push(callback); },
         createElement:element, createTextNode:text=>({textContent:text}),
     };
@@ -47,6 +90,9 @@ function setup({realDetail = false} = {}) {
     data.forEach((a,i) => { a.sort_time = 100-i; });
     const context = vm.createContext({document, URLSearchParams, data, requests:[], detailCalls:[], readCalls:[], bookmarkCalls:[], archiveCalls:[], realDetail,
         refreshRequests:[], refreshResult:null, setInterval(fn, ms) { timers.push({fn, ms}); }});
+    if (mobileMode) context.window = {
+        location: {pathname: "/mobile", origin: "https://deck.invalid"}, addEventListener() {}
+    };
     const code = fs.readFileSync(path.join(__dirname,"../dashboard/static/app.js"),"utf8");
     vm.runInContext(code.replace(/\nloadSources\(\);\s*$/, "") + `
         api = async url => {
@@ -102,7 +148,7 @@ function setup({realDetail = false} = {}) {
             preventDefault(){prevented = true;}, ...options});
         return prevented;
     };
-    return {context,data,rows,source,folder,count,reader,key,timers,articleList};
+    return {context,data,rows,source,folder,count,reader,key,timers,articleList,deck};
 }
 
 test("read rows remain visible across reloads and pagination", async () => {
@@ -379,11 +425,13 @@ function countData(n) {
 }
 
 test("minute refresh inserts arrivals in order without disturbing the reader or selection", async () => {
-    const {context,data,rows,reader,source,folder,count,timers} = setup({realDetail:true});
+    const {context,data,rows,reader,source,folder,count,timers,articleList} = setup({realDetail:true});
     await context.loadList();
     await new Promise(resolve=>setImmediate(resolve));
     const [first,second] = rows();
     const page = reader.children[0];
+    const previousTop = first.getBoundingClientRect().top;
+    assert.equal(articleList.scrollTop, 0);
     reader.scrollTop = 240;
     // Retain articles read this session, as in ordinary navigation.
     data[0].read = true;
@@ -401,6 +449,8 @@ test("minute refresh inserts arrivals in order without disturbing the reader or 
     assert.deepEqual(rows().map(r=>r.articleId),["5","1","6","2"]);
     assert.equal(rows()[1],first);
     assert.equal(rows()[3],second);
+    assert.equal(articleList.scrollTop, 77);
+    assert.equal(first.getBoundingClientRect().top, previousTop);
     assert.equal(first.classList.contains("selected"),true);
     assert.equal(first.classList.contains("read"),true);
     assert.equal(reader.children[0],page);
@@ -413,6 +463,87 @@ test("minute refresh inserts arrivals in order without disturbing the reader or 
     assert.equal(vm.runInContext("offset",context),4);
     await timers[0].fn();
     assert.deepEqual(rows().map(r=>r.articleId),["5","1","6","2"]);
+    assert.equal(articleList.scrollTop, 77);
+});
+
+test("refresh anchors the partial row visible when the response arrives", async () => {
+    const {context,data,rows,timers,articleList} = setup();
+    await context.loadList();
+    await context.loadList(true);
+    context.applyCounts(countData(4));
+    const second = rows()[1];
+    let finish;
+    context.refreshResult = new Promise(resolve => { finish = resolve; });
+    const pending = timers[0].fn();
+    articleList.scrollTop = 65; // User scrolls while the request is pending.
+    const before = second.getBoundingClientRect().top;
+    const latest = {id:"5",title:"New",sources:[1],sort_time:110};
+    const newer = {id:"6",title:"Another",sources:[1],sort_time:109};
+    finish({counts:countData(6),articles:[latest,newer,...data],more:false});
+    await pending;
+    assert.equal(articleList.scrollTop, 65 + 77 + 50);
+    assert.equal(second.getBoundingClientRect().top, before);
+    articleList.scrollTop = 0;
+    assert.equal(rows()[0].articleId, "5");
+    assert.equal(rows()[0].getBoundingClientRect().top, 20);
+});
+
+test("short lists keep the old first row in place instead of clamping to the bottom", async () => {
+    const {context,data,rows,timers,articleList} = setup();
+    articleList.clientHeight = 300;
+    data.splice(1);
+    await context.loadList();
+    context.applyCounts(countData(1));
+    const first = rows()[0];
+    const latest = {id:"5",title:"New",sources:[1],sort_time:110};
+    context.refreshResult = {counts:countData(2),articles:[latest,...data],more:false};
+    await timers[0].fn();
+    assert.equal(articleList.scrollTop, 77);
+    assert.equal(first.getBoundingClientRect().top, 20);
+    assert.equal(articleList.style.paddingBottom, "250px");
+    await context.loadList();
+    assert.equal(articleList.scrollTop, 0);
+    assert.equal(articleList.style.paddingBottom, "");
+});
+
+test("Android preserves the visible list and reader across refreshes, including while the list is hidden", async () => {
+    const {context,data,rows,timers,articleList,reader,deck} = setup({mobileMode:true,realDetail:true});
+    context.showMobilePane("articles", false);
+    await context.loadList();
+    await context.loadList(true);
+    context.applyCounts(countData(4));
+    const oldFirst = rows()[0];
+    const latest = {id:"5",title:"New",sources:[1],sort_time:110};
+    data.unshift(latest);
+    context.refreshResult = {counts:countData(5),articles:[...data],more:false};
+    await timers[0].fn();
+    assert.equal(articleList.scrollTop, 77);
+    assert.equal(oldFirst.getBoundingClientRect().top, 20);
+
+    // Read a partly visible article, then receive another row while the list
+    // has display:none and no measurable viewport.
+    articleList.scrollTop += 15;
+    const before = oldFirst.getBoundingClientRect().top;
+    context.selectItem(oldFirst);
+    context.showMobilePane("reader", false);
+    await context.loadDetail(oldFirst.articleId, false);
+    const page = reader.children[0];
+    reader.scrollTop = 123;
+    assert.equal(articleList.clientHeight, 0);
+    const newest = {id:"6",title:"Newer",sources:[1],sort_time:111};
+    data.unshift(newest);
+    context.refreshResult = {counts:countData(6),articles:[...data],more:false};
+    await timers[0].fn();
+    assert.equal(deck.dataset.pane, "reader");
+    assert.equal(reader.children[0], page);
+    assert.equal(reader.scrollTop, 123);
+    oldFirst.querySelector(".item-open").scrollIntoView = () => assert.fail("Back must not reveal a partial selected row");
+    assert.equal(context.mobileBack(), true);
+    assert.equal(deck.dataset.pane, "articles");
+    assert.equal(articleList.scrollTop, 77 + 15 + 50);
+    assert.equal(oldFirst.getBoundingClientRect().top, before);
+    assert.equal(oldFirst.classList.contains("selected"), true);
+    assert.deepEqual(rows().map(r=>r.articleId), ["6","5","1","2","3","4"]);
 });
 
 test("background request doesn't block navigation and stale or overlapping replies are discarded", async () => {
